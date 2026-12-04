@@ -2,7 +2,7 @@
 
 A few GitHub Copilot Canvas extensions for the Copilot app and CLI.
 
-This repo is powered by [Squad](https://bradygaster.github.io/squad/): a team of AI agents that lives in the repo helps build and maintain it.
+This repo is powered by [Squad v2](https://github.github.io/squad/): a team of AI agents that lives in the repo helps build and maintain it.
 
 ## What's a Canvas extension?
 
@@ -12,7 +12,7 @@ A Canvas extension is an `extension.mjs` file Copilot starts as a separate Node 
 
 | Extension | Description | Folder |
 | --- | --- | --- |
-| **Squad Dashboard** | Live roster, status, activity and token/AIU usage for a [Squad](https://github.com/bradygaster/squad) AI agent team. | [`extensions/squad-dashboard`](extensions/squad-dashboard/) |
+| **Squad Dashboard** | Live roster, status, activity and token/AIU usage for a [Squad](https://github.com/github/squad) AI agent team. | [`extensions/squad-dashboard`](extensions/squad-dashboard/) |
 | **Dagger Runs** | Local Dagger CI/CD runs with live progress (completed/running/pending spans, last telemetry), Started/Finished dates, nested waterfall timing, root-cause logs, cached work, external-terminal capture and durable history. | [`extensions/dagger-runs`](extensions/dagger-runs/) |
 
 ## Install
@@ -72,6 +72,35 @@ Extensions run locally as you, so skim the code before installing one. Squad Das
 ## Contributing & license
 
 New extensions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). It's [MIT licensed](LICENSE).
+
+### Work with the Squad team
+
+The existing team, routing, decisions and agent memories live in `.squad/`.
+Squad CLI **2.0.0** requires Node.js **22.5+**; the npm package name remains
+`@bradygaster/squad-cli` despite the move to [`github/squad`](https://github.com/github/squad).
+No global install or extension runtime dependency is needed:
+
+```sh
+npx --yes @bradygaster/squad-cli@2.0.0 doctor
+npx --yes @bradygaster/squad-cli@2.0.0 health --json
+copilot --agent squad
+```
+
+In VS Code, select **Squad** in Copilot Chat. Restart existing Copilot sessions
+after upgrading so they reload the coordinator and the version-pinned `squad_state`
+MCP server in `.mcp.json`.
+
+To refresh an existing checkout, run `npx --yes @bradygaster/squad-cli@2.0.0 upgrade`,
+inspect the diff and any `*.local-backup` files, then run `doctor` and `health --json`
+again. Do not reinitialize or recast this team. Markdown team configuration and the
+local state backend remain supported in v2; converting to `squad.config.ts` or a
+branch-backed state backend is optional, not part of this migration.
+
+The v2 upgrade preserves casting originals under `.squad/casting/legacy-archive-*/`
+and manages `registry.json`, `history.json` and `registry-history.commit.json` as a
+consistent set. Commit them together; do not hand-edit one file in isolation.
+See the official [installation and upgrade guide](https://github.github.io/squad/docs/get-started/installation/)
+and [CLI reference](https://github.github.io/squad/docs/reference/cli/).
 
 ## Disclaimer
 

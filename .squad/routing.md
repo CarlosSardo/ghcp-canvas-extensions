@@ -8,7 +8,7 @@ How to decide who handles what.
 |-----------|----------|----------|
 | Architecture, scope, SDK contract | Lead | New extension design, `CONTRACT.md` changes, folder conventions, catalog/README |
 | Code review & merge gating | Lead | PR review, approving/rejecting work |
-| Final sign-off & human decisions | Carlos Sardo | Priorities and scope calls, final approval to merge to `main`, anything only a human can do (accounts, secrets, releases) |
+| Final sign-off & human decisions | carlos-sardo | Carlos Sardo: priorities and scope calls, final approval to merge to `main`, anything only a human can do (accounts, secrets, releases) |
 | Canvas UI | Frontend | `ui/index.html`, `ui/app.js`, `ui/styles.css`, theming, demo mode, screenshots |
 | Extension runtime & server | Backend | `extension.mjs`, `lib/*.mjs`, `joinSession`/`createCanvas`, HTTP/SSE endpoints, stores, file parsing |
 | Performance | Backend | Store/snapshot cost, SSE fan-out, `bench/` findings (Tester verifies) |
@@ -17,8 +17,11 @@ How to decide who handles what.
 | Docs | Lead | Root README catalog, CONTRIBUTING; extension READMEs with the implementing agent |
 | Session logging | Scribe | Automatic — never needs routing |
 
-Preset installation adds concrete routes for the configured team. Add or edit rows
-here only when their agent names also exist in the casting registry.
+Preset installation adds concrete routes for the configured team. Specialist routes
+must name a registered agent. Built-in support agents use their installed charters.
+Human routes use the roster's normalized name: `carlos-sardo` is Carlos Sardo,
+the **Human** member in `team.md`, not an AI agent. Pause for his explicit sign-off;
+never spawn an agent or treat an implementation request as approval to merge or release.
 
 ## Issue Routing
 
@@ -36,10 +39,10 @@ here only when their agent names also exist in the casting registry.
 
 ## Rules
 
-1. **Eager by default** — spawn all agents who could usefully start work, including anticipatory downstream work.
-2. **Scribe always runs** after substantial work, always as `mode: "background"`. Never blocks.
+1. **Parallel when independent** — assign one accountable specialist per task; run independent tasks in parallel when requested, without speculative fan-out or duplicate ownership.
+2. **Scribe owns explicit state updates** — log or merge decisions only when requested. Routine implementation must not automatically rewrite memories, histories or session logs.
 3. **Quick facts → coordinator answers directly.** Don't spawn an agent for "what port does the server run on?"
 4. **When two agents could handle it**, pick the one whose domain is the primary concern.
-5. **"Team, ..." → fan-out.** Spawn all relevant agents in parallel as `mode: "background"`.
-6. **Anticipate downstream work.** If a feature is being built, spawn the tester to write test cases from requirements simultaneously.
+5. **"Team, ..." → bounded collaboration.** Identify independent work and give each specialist a concrete scope before running it in parallel.
+6. **Testing follows task ownership.** The implementing specialist validates the change; add an independent Tester task when requested or required by the review gate.
 7. **Issue-labeled work** — when a `squad:{member}` label is applied to an issue, route to that member. The Lead handles all `squad` (base label) triage.
