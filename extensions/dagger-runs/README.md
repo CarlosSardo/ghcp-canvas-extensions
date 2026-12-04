@@ -299,10 +299,12 @@ Left/Right to collapse/expand, Home/End, Enter/Space to inspect. The viewport
 virtualizes rows; ingestion/SSE notifications are batched at 200 ms, with a
 250 ms live timer.
 
-Each history entry shows its full start date/time to the second, UTC offset
-and browser IANA timezone; its tooltip also includes the finish time. The
-inspector shows **Started** and **Finished** separately, with ISO UTC timestamps
-on hover. Missing finish times show **In progress** for running receivers and
+Each history entry shows its start date/time as **dd/MM/yyyy HH:mm:ss** in the
+browser's local clock, without timezone names or offsets; its tooltip also
+includes the finish time in the same format. The inspector shows **Started**
+and **Finished** separately. Comparison labels and last-telemetry times use
+the same numeric format. Structured API timestamps remain unchanged.
+Missing finish times show **In progress** for running receivers and
 **Not recorded** for old completed records, never an epoch date.
 
 Live progress is driven by actual unfinished OTLP snapshots and log batches,
@@ -398,8 +400,9 @@ node test/browser.mjs
 
 This verifies actual DOM row virtualization for 2,500 spans, keyboard
 navigation, ANSI color safety, root-cause auto-focus, history comparison and
-light/dark rendering. Date checks exercise Los Angeles/Tokyo day boundaries,
-missing finish times and explicit UTC offsets. A synthetic live stream verifies
+light/dark rendering. Date checks exercise numeric day/month ordering, leap-day
+and Los Angeles/Tokyo day boundaries, missing finish times, unchanged API
+timestamps and the absence of visible timezone labels. A synthetic live stream verifies
 SSE status/count/log updates before completion and manual external failure.
 Root-cause checks replay real captured traces, not fabricated failures.
 

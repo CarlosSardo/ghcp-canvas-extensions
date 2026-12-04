@@ -17,7 +17,7 @@ function timestamp(value) {
   const node = el("time", formatTimestamp(value));
   if (value != null && Number.isFinite(value)) {
     node.dateTime = new Date(value).toISOString();
-    node.title = node.dateTime;
+    node.title = node.textContent;
   }
   return node;
 }

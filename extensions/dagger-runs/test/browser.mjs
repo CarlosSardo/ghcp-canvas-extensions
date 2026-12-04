@@ -41,7 +41,18 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(panel.url);
   await page.waitForFunction(() => document.getElementById("logs").textContent.includes("expected 42, got 41"));
-  assert.match(await page.locator(".history-item.active time").textContent(), /\d{2} \w{3} \d{4}, .*America\/Los_Angeles/);
+  const numericDate = /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}$/;
+  for (const date of await page.locator(".history-item time, #run-dates time").all()) {
+    assert.match(await date.textContent(), numericDate);
+    assert.equal(await date.getAttribute("title"), await date.textContent());
+  }
+  for (const label of await page.locator("#compare option").allTextContents()) {
+    if (label !== "No comparison") assert.match(label, / · \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2} · /);
+    assert.doesNotMatch(label, /GMT|UTC|America\/|Asia\//);
+  }
+  const apiState = await (await fetch(new URL("state", panel.url))).json();
+  assert.equal(apiState.run.startedAt, failed.startedAt);
+  assert.equal(apiState.run.endedAt, failed.endedAt);
   assert.match(await page.locator("#run-dates").textContent(), /Started.*Finished/);
   assert.equal(await page.locator("#run-dates time").count(), 2);
   assert.equal(await page.locator("#telemetry-status").textContent(), "Telemetry received; last update time was not recorded.");
@@ -84,16 +95,19 @@ try {
   const live = await manager.external({ cwd: process.cwd(), command: "External live receiver verification" });
   const raw = manager.require(live.runId);
   raw.cwd = "/workspace/sample-pipeline";
-  raw.startedAt = Date.parse("2026-12-04T00:30:45Z");
+  raw.startedAt = Date.parse("2026-03-01T00:30:45Z");
   manager.notify(raw);
   panel.updateInput({ runId: live.runId });
   await page.waitForFunction(() => document.getElementById("run-name").textContent === "External live receiver verification");
   assert.equal(await page.locator("#run-dates dd").nth(1).textContent(), "In progress");
-  assert.match(await page.locator(".history-item.active time").textContent(), /03 Dec 2026, 16:30:45 GMT-08:00/);
+  assert.equal(await page.locator(".history-item.active time").textContent(), "28/02/2026 16:30:45");
+  assert.equal(await page.locator("#run-dates time").textContent(), "28/02/2026 16:30:45");
+  assert.match(await page.locator(".history-item.active").getAttribute("title"), /^Started: 28\/02\/2026 16:30:45\nFinished: In progress$/);
   assert.match(await page.locator("#progress-activity").textContent(), /Waiting for telemetry/);
   const tokyo = await browser.newPage({ timezoneId: "Asia/Tokyo" });
   await tokyo.goto(panel.url);
-  await tokyo.waitForFunction(() => document.getElementById("run-dates").textContent.includes("04 Dec 2026, 09:30:45 GMT+09:00"));
+  await tokyo.waitForFunction(() => document.getElementById("run-dates").textContent.includes("01/03/2026 09:30:45"));
+  assert.equal(await tokyo.locator(".history-item.active time").textContent(), "01/03/2026 09:30:45");
   await tokyo.close();
   raw.startedAt = Date.now();
   manager.notify(raw);
@@ -110,7 +124,8 @@ try {
   await page.getByRole("treeitem", { name: /Streaming build operation/ }).click();
   await post("logs", logs({ traceId, spanId: liveSpan.spanId, body: { stringValue: "Live output before completion\n" } }));
   await page.waitForFunction(() => document.getElementById("logs").textContent.includes("Live output before completion"));
-  assert.match(await page.locator("#telemetry-status").textContent(), /Last telemetry:/);
+  assert.match(await page.locator("#telemetry-status").textContent(), /^Last telemetry: \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2} · /);
+  assert.doesNotMatch(await page.locator("#telemetry-status").textContent(), /GMT|UTC|America\/|Asia\//);
   const before = await page.locator(".tree-row .timing > span").textContent();
   await page.waitForFunction((previous) => document.querySelector(".tree-row .timing > span")?.textContent !== previous, before);
   if (process.env.DAGGER_RUNS_SCREENSHOT) {
@@ -127,7 +142,7 @@ try {
   manager.notify(raw);
   await page.waitForFunction(() => [...document.querySelectorAll("#run-dates dd")][1]?.textContent === "Not recorded");
   assert.deepEqual(errors, []);
-  process.stdout.write("Browser verification passed: timezone/day boundaries, absent end time, SSE live progress/status/logs, manual external failure, root-cause auto-focus, ANSI logs, keyboard navigation, light/dark, comparison, and 2,500-span virtualization.\n");
+  process.stdout.write("Browser verification passed: local dd/MM/yyyy HH:mm:ss across day boundaries, no visible timezone labels, unchanged API timestamps, absent end time, SSE live progress/status/logs, manual external failure, root-cause auto-focus, ANSI logs, keyboard navigation, light/dark, comparison, and 2,500-span virtualization.\n");
 } finally {
   if (browser) await browser.close();
   if (panel) await panel.close();
