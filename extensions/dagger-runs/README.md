@@ -48,6 +48,19 @@ history inside the repository. Copy before installing development dependencies,
 and recopy changed source files when developing. For project scope, copy it into `.github/extensions/dagger-runs/`; the
 project installation shadows a user installation of the same name.
 
+To update an existing user installation without replacing its `artifacts/`
+history, copy only the runtime sources from the repository root:
+
+```sh
+target="${COPILOT_HOME:-$HOME/.copilot}/extensions/dagger-runs"
+cp extensions/dagger-runs/extension.mjs extensions/dagger-runs/README.md "$target/"
+cp extensions/dagger-runs/lib/*.mjs "$target/lib/"
+cp extensions/dagger-runs/ui/* "$target/ui/"
+```
+
+Reload only after any extension-owned runs/receivers have finished; provider
+reload closes them. Other sessions may need their own reload to pick up changes.
+
 Reload extensions in a host that provides that command, or start a new Copilot
 session. Ask **"Open the Dagger Runs canvas"**. Its canvas ID is `dagger-runs`.
 Open input is strictly `{cwd?: string, command?: string, runId?: string}`:
@@ -86,11 +99,17 @@ Checked against [dagger.io](https://dagger.io/) and the upstream repository on
 | --- | --- | --- |
 | **v0.21.11**, latest stable 0.x | [Latest GitHub release](https://github.com/dagger/dagger/releases/tag/v0.21.11), published 2026-10-21 | Build twice, cached second run, running spans, deliberate failure and inline root-cause logs; Go module test/fail |
 | **v1.0.0-beta.21**, latest 1.x non-GA tag | [Upstream tag](https://github.com/dagger/dagger/tree/v1.0.0-beta.21), installed CLI reports commit `a7a2e64e` | Same live checks and Go module test/fail, plus version-specific trace replay |
+| **v1.0.0-beta.31**, Touchline's active CI pin checked 2026-12-04 | Local pinned CLI reports commit `04ffbcb4` | Bounded sample GraphQL build twice plus deliberate failure, protobuf ingestion, live start snapshots, cache and root-cause logs, against explicitly selected existing beta.31 engine |
 
 The beta tag exists but does **not** have a GitHub Release resource; it is not
 presented here as a GA or published GitHub prerelease. This is a verified
 compatibility baseline, not a promise that future upstream versions cannot
 change the experimental telemetry contract.
+
+The "latest" descriptions above refer to the 2026-10-30 baseline, not a current
+release claim. The beta.31 check used the extension's isolated sample, **not**
+Touchline's full CI suites. Stable v0.21.11 and beta.21 fixtures remain covered
+by the receiver replay suite.
 
 The launcher runs `dagger version` before starting and returns the version.
 Explicit command arguments are preserved. Stable examples use `dagger call`
@@ -167,33 +186,69 @@ or use the CLI's engine-selection flags.
 
 ## External terminal export
 
-Click **External terminal**, or invoke `prepare_external {cwd}`. It creates a
-run-specific ephemeral loopback receiver and returns the exact export snippet,
+Click **External terminal**, or invoke `prepare_external {cwd, command?}`.
+The optional command is a history/display label only; it is never evaluated,
+inserted into the snippet, or launched by the extension. It creates a
+run-specific ephemeral loopback receiver and returns a scoped shell snippet,
 for example:
 
 ```sh
-export DAGGER_NO_NAG='1'
-export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
-export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL='http/protobuf'
-export OTEL_EXPORTER_OTLP_LOGS_PROTOCOL='http/protobuf'
-export OTEL_EXPORTER_OTLP_TRACES_LIVE='1'
-export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT='http://127.0.0.1:<port>/<run-capability>/v1/traces'
-export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT='http://127.0.0.1:<port>/<run-capability>/v1/logs'
-dagger api query --doc /absolute/path/pipeline.graphql Fail
+(
+  for name in $(env | sed -n 's/^\(OTEL_EXPORTER_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$name"; done
+  export DAGGER_NO_NAG='1'
+  export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+  export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL='http/protobuf'
+  export OTEL_EXPORTER_OTLP_LOGS_PROTOCOL='http/protobuf'
+  export OTEL_EXPORTER_OTLP_TRACES_LIVE='1'
+  export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT='http://127.0.0.1:<port>/<run-capability>/v1/traces'
+  export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT='http://127.0.0.1:<port>/<run-capability>/v1/logs'
+  dagger api query --doc /absolute/path/pipeline.graphql Fail
+)
 ```
 
 Replace the example endpoints with the returned values; never hardcode a port.
-Unset inherited `OTEL_EXPORTER_OTLP_HEADERS` and signal-specific exporter
-headers in that terminal before exporting. Launcher-created processes already
-remove inherited exporter settings, headers and metrics endpoints.
+Replace the returned snippet's command comment with your trusted command, then
+paste the **complete block** in your project terminal. The subshell removes
+inherited exporter settings (including headers and metrics endpoints) only for
+this command; your parent terminal environment stays unchanged. Launcher-created
+processes also remove inherited exporter settings.
 
 After the command exits, click **Finish external run** or invoke
-`finish_external {runId, failed: true}` for a nonzero terminal exit. Failed span
+`finish_external {runId, failed: true}` for a nonzero terminal exit; the UI also
+provides **Finish as failed**. Failed span
 telemetry is detected automatically, but the receiver cannot infer a terminal
 process's exit code. External version metadata is learned from received client
 attributes. **Cancel** for an external run only closes the receiver: stop that
 terminal process with Ctrl-C yourself. The export endpoints expire on finish,
 cancel, provider reload or shutdown.
+
+### Touchline connection
+
+Touchline's active CI worktree was inspected read-only on 2026-12-04:
+`scripts/ci.sh` pins **v1.0.0-beta.31**, clears Dagger Cloud credentials, and
+preserves the explicit local OTLP exporter environment. The main checkout
+still had beta.21, so use the script in the worktree you actually intend to run.
+`DO_NOT_TRACK=1` is compatible with explicitly requested local OTLP export.
+
+1. Open Dagger Runs with that Touchline worktree's absolute `cwd`. Set the
+   command field to `scripts/ci.sh world` as a display label and click
+   **External terminal**. Do **not** click Run pipeline: that launcher correctly
+   continues to accept only `dagger` commands.
+2. In a terminal already in that Touchline worktree, use the returned block
+   with its command comment replaced by `scripts/ci.sh world` (or
+   `scripts/ci.sh dagger check -l`). Nothing changes Touchline's source, pin,
+   engine configuration, or shell security.
+3. Keep the receiver and provider open. Watch completed/running/pending counts,
+   active operation names, last-telemetry time, waterfall and selected-span
+   logs. Finish manually with the wrapper's exit result only after **all**
+   commands/suites using this receiver have exited. Parallel suites share one
+   receiver safely; a quiet stream or ended root span never auto-finishes it.
+
+Already-running jobs cannot be retroactively traced: exporter variables must
+be present when each Dagger CLI process starts. Leave existing Touchline jobs
+alone and connect the next run. Stopping a receiver never stops an external
+terminal job. Wrapper-only output, suite status summaries and wrapper exit
+codes are not OTLP span logs; inspect those in the terminal/`ci-logs/`.
 
 ## Canvas actions and result shapes
 
@@ -209,7 +264,7 @@ handlers return raw values, not success-shaped wrappers.
 | `list_runs` | `{limit?: integer}` (1-100; default 20) | Newest run summaries, without spans/logs |
 | `get_span_logs` | `{runId: string, spanId: string}` | `{spanId, entries: [{stream,text,time}], bytes, truncated}` |
 | `get_failures` | `{runId: string}` | `{runId,status,errors,rootCauseIds,failedSpans,processLogs}` |
-| `prepare_external` | `{cwd: string}` | `{runId,endpoint,snippet,note}` |
+| `prepare_external` | `{cwd: string, command?: string}` (display label only) | `{runId,endpoint,snippet,note}` |
 | `finish_external` | `{runId: string, failed?: boolean}` | `{runId,status}` |
 
 ```js
@@ -243,6 +298,22 @@ duration delta and the slowest named operations. Tree navigation: Up/Down,
 Left/Right to collapse/expand, Home/End, Enter/Space to inspect. The viewport
 virtualizes rows; ingestion/SSE notifications are batched at 200 ms, with a
 250 ms live timer.
+
+Each history entry shows its start date/time as **dd/MM/yyyy HH:mm:ss** in the
+browser's local clock, without timezone names or offsets; its tooltip also
+includes the finish time in the same format. The inspector shows **Started**
+and **Finished** separately. Comparison labels and last-telemetry times use
+the same numeric format. Structured API timestamps remain unchanged.
+Missing finish times show **In progress** for running receivers and
+**Not recorded** for old completed records, never an epoch date.
+
+Live progress is driven by actual unfinished OTLP snapshots and log batches,
+not inferred from terminal output. The header shows completed, running and
+pending span counts, up to three active operations, and last received telemetry.
+Elapsed durations advance even during quiet periods. Counts describe the graph
+**observed so far**, not a promised pipeline completion percentage: Dagger
+discovers work dynamically and lazy operations can remain pending. A connected
+SSE channel alone does not mean a Dagger process is exporting telemetry.
 
 ## Storage, security and bounds
 
@@ -329,7 +400,11 @@ node test/browser.mjs
 
 This verifies actual DOM row virtualization for 2,500 spans, keyboard
 navigation, ANSI color safety, root-cause auto-focus, history comparison and
-light/dark rendering. It replays real captured traces, not fabricated failures.
+light/dark rendering. Date checks exercise numeric day/month ordering, leap-day
+and Los Angeles/Tokyo day boundaries, missing finish times, unchanged API
+timestamps and the absence of visible timezone labels. A synthetic live stream verifies
+SSE status/count/log updates before completion and manual external failure.
+Root-cause checks replay real captured traces, not fabricated failures.
 
 For host verification, separately reload/list/inspect the extension, call
 `list_canvas_capabilities`, open it, invoke **every action**, reject invalid

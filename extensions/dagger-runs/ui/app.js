@@ -1,3 +1,5 @@
+import { formatTimestamp } from "./dates.mjs";
+
 const $ = (id) => document.getElementById(id);
 let state = { runs: [], run: null }, selectedRun = "", selectedSpan = "", visible = [], nodes = new Map();
 let collapsed = new Set(), firstFailureShown = new Set(), loading = false, dirty = false, detailRequest = 0;
@@ -11,6 +13,33 @@ function el(tag, text, cls) {
   return node;
 }
 function notice(message = "") { $("notice").textContent = message; $("notice").hidden = !message; }
+function timestamp(value) {
+  const node = el("time", formatTimestamp(value));
+  if (value != null && Number.isFinite(value)) {
+    node.dateTime = new Date(value).toISOString();
+    node.title = node.textContent;
+  }
+  return node;
+}
+function renderTiming() {
+  for (const r of state.runs) {
+    const label = document.querySelector(`[data-duration="${r.id}"]`);
+    if (label && r.status === "running") label.textContent = duration(Date.now() - r.startedAt);
+  }
+  const r = state.run;
+  if (!r) return;
+  $("run-meta").textContent = `${r.cwd} · ${r.version} · ${duration(r.durationMs)}`;
+  $("footer-status").textContent = `${r.summary.total} spans · ${duration(r.durationMs)} · ${r.version}`;
+  const m = r.summary;
+  $("progress-counts").textContent = `${m.completed} completed · ${m.running} running · ${m.pending} pending · ${m.total} spans observed`;
+  const active = r.status === "running" ? r.tree.nodes.filter((s) => s.status === "running").sort((a, b) => b.start - a.start).slice(0, 3) : [];
+  $("progress-activity").textContent = active.length ? active.map((s) => s.name).join(" · ") :
+    r.status !== "running" ? `Run ${r.status}` : m.total ? "Waiting for the next operation" : "Waiting for telemetry — start a command with this receiver's exports.";
+  $("telemetry-status").textContent = r.lastTelemetryAt ?
+    `Last telemetry: ${formatTimestamp(r.lastTelemetryAt)}${r.status === "running" ? ` · ${duration(Math.max(0, Date.now() - r.lastTelemetryAt))} ago` : ""}` :
+    m.total ? "Telemetry received; last update time was not recorded." :
+      "No telemetry received. Already-running terminal processes cannot be attached retroactively.";
+}
 async function action(name, input) {
   const response = await fetch(`actions/${name}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
   const value = await response.json();
@@ -55,7 +84,10 @@ function render() {
     const button = el("button", null, `history-item${r.id === selectedRun ? " active" : ""}`);
     button.append(el("span", r.status, `badge ${r.status}`), el("span", r.command, "history-name"));
     const meta = el("span", null, "history-meta");
-    meta.append(el("span", new Date(r.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), el("span", duration(r.durationMs)));
+    const elapsed = el("span", duration(r.durationMs));
+    elapsed.dataset.duration = r.id;
+    meta.append(timestamp(r.startedAt), elapsed);
+    button.title = `Started: ${formatTimestamp(r.startedAt)}\nFinished: ${r.endedAt == null && r.status === "running" ? "In progress" : formatTimestamp(r.endedAt)}`;
     button.append(meta); button.onclick = () => chooseRun(r.id);
     return button;
   }));
@@ -64,12 +96,17 @@ function render() {
   if (!r) return;
   $("run-status").replaceChildren(el("span", r.status, `badge ${r.status}`));
   $("run-name").textContent = r.command;
-  $("run-meta").textContent = `${r.cwd} · ${r.version} · ${duration(r.durationMs)}`;
   $("cancel").hidden = r.status !== "running";
   $("finish").hidden = r.status !== "running" || !r.external;
+  $("finish-failed").hidden = $("finish").hidden;
+  $("cancel").textContent = r.external ? "Stop receiver" : "Cancel";
+  $("run-dates").replaceChildren(el("dt", "Started"), el("dd"), el("dt", "Finished"), el("dd"));
+  $("run-dates").children[1].append(timestamp(r.startedAt));
+  $("run-dates").children[3].append(r.endedAt == null && r.status === "running" ? "In progress" : timestamp(r.endedAt));
   $("cloud").hidden = !r.cloudUrl;
   if (r.cloudUrl) $("cloud").href = r.cloudUrl;
   const m = r.summary;
+  renderTiming();
   $("metrics").replaceChildren(...[
     [m.total, "TOTAL SPANS", ""],
     [`${m.cachedPercentage}%`, `${m.cached} CACHED`, ""],
@@ -82,14 +119,13 @@ function render() {
   }));
   $("span-count").textContent = `Slowest: ${m.slowest.map((s) => `${s.name} ${duration(s.durationMs)}`).join(" · ") || "Waiting for telemetry"}`;
   $("errors").textContent = [...r.errors, ...(r.droppedSpans ? [`${r.droppedSpans} spans omitted (100,000 span safety cap).`] : [])].join("\n");
-  $("footer-status").textContent = `${m.total} spans · ${duration(r.durationMs)} · ${r.version}`;
   nodes = new Map(r.tree.nodes.map((s) => [s.id, s]));
   rebuildVisible();
   const comparison = $("compare").value;
   $("compare").replaceChildren(el("option", "No comparison"));
   $("compare").firstChild.value = "";
   for (const other of state.runs.filter((x) => x.id !== r.id)) {
-    const option = el("option", `${other.command} · ${duration(other.durationMs)}`);
+    const option = el("option", `${other.command} · ${formatTimestamp(other.startedAt)} · ${duration(other.durationMs)}`);
     option.value = other.id; $("compare").append(option);
   }
   $("compare").value = comparison;
@@ -212,7 +248,7 @@ $("launcher").onsubmit = async (event) => {
 };
 $("external").onclick = async () => {
   try {
-    const r = await action("prepare_external", { cwd: $("cwd").value });
+    const r = await action("prepare_external", { cwd: $("cwd").value, command: $("command").value || "External terminal export" });
     $("snippet").textContent = r.snippet; $("export").hidden = false; chooseRun(r.runId);
   } catch (error) { notice(error.message); }
 };
@@ -223,6 +259,10 @@ $("cancel").onclick = async () => {
 };
 $("finish").onclick = async () => {
   try { await action("finish_external", { runId: selectedRun }); await refresh(); }
+  catch (error) { notice(error.message); }
+};
+$("finish-failed").onclick = async () => {
+  try { await action("finish_external", { runId: selectedRun, failed: true }); await refresh(); }
   catch (error) { notice(error.message); }
 };
 $("failure").onclick = focusFailure;
@@ -260,11 +300,12 @@ const events = new EventSource("events");
 events.onmessage = () => refresh().catch((e) => notice(e.message));
 events.onerror = () => { $("connection").textContent = "Reconnecting…"; };
 setInterval(() => {
-  if (state.run?.status !== "running") return;
+  if (state.run?.status !== "running" && !state.runs.some((r) => r.status === "running")) return;
+  if (state.run?.status !== "running") { renderTiming(); return; }
   const now = Date.now(), run = state.run;
   run.durationMs = now - run.startedAt;
   for (const s of run.tree.nodes) if (!s.end) s.durationMs = Math.max(0, now - s.start);
-  $("run-meta").textContent = `${run.cwd} · ${run.version} · ${duration(run.durationMs)}`;
+  renderTiming();
   renderRows();
 }, 250);
 refresh().catch((e) => notice(e.message));

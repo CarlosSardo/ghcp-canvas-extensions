@@ -16,13 +16,15 @@
     <button id="run" type="submit">Run pipeline</button>
     <button id="external" type="button" class="secondary">External terminal</button>
   </form>
-  <section id="export" hidden><div class="section-title">Export from your terminal <button id="close-export" class="secondary">Hide</button></div><pre id="snippet"></pre><p>Run your dagger command, then finish the external run below. The endpoint is local and temporary.</p></section>
+  <section id="export" hidden><div class="section-title">Export from your terminal <button id="close-export" class="secondary">Hide</button></div><pre id="snippet"></pre><p>Replace the command comment with your trusted command (including scripts/ci.sh world), then paste the complete block in your project terminal. It cannot attach to an already-running process. Finish below with the terminal result; closing this receiver does not stop that process.</p></section>
   <div class="layout">
     <aside><div class="section-title">RUN HISTORY <span>LAST 20</span></div><div id="history"></div></aside>
     <main>
       <div id="empty"><div class="empty-icon">D</div><h2>Your pipelines, up close.</h2><p>Run a Dagger command or connect an external terminal.<br>Spans stream here as your pipeline executes. No login required.</p><a href="https://docs.dagger.io/install" target="_blank" rel="noreferrer">Install Dagger ↗</a></div>
       <div id="workspace" hidden>
-        <div class="run-heading"><div><div id="run-status"></div><h2 id="run-name"></h2><p id="run-meta"></p></div><div class="run-controls"><a id="cloud" target="_blank" rel="noreferrer" hidden>Cloud trace ↗</a><button id="finish" class="secondary" hidden>Finish external run</button><button id="cancel" class="danger">Cancel</button></div></div>
+        <div class="run-heading"><div><div id="run-status"></div><h2 id="run-name"></h2><p id="run-meta"></p></div><div class="run-controls"><a id="cloud" target="_blank" rel="noreferrer" hidden>Cloud trace ↗</a><button id="finish" class="secondary" hidden>Finish external run</button><button id="finish-failed" class="danger" hidden>Finish as failed</button><button id="cancel" class="danger">Cancel</button></div></div>
+        <dl id="run-dates"></dl>
+        <section id="progress" aria-label="Run progress"><strong id="progress-counts"></strong><p id="progress-activity"></p><span id="telemetry-status"></span></section>
         <div id="metrics"></div>
         <div class="toolbar"><b>Span waterfall</b><span id="span-count"></span><button id="failure" class="secondary">First failure</button><label>Compare<select id="compare"><option value="">No comparison</option></select></label></div>
         <div id="comparison" hidden></div>
