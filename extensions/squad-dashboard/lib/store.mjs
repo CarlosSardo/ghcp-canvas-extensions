@@ -84,6 +84,7 @@ export function createDashboardStore(options = {}) {
 
   let projectRoot = config.projectRoot ?? null;
   let noSquad = !projectRoot;
+  let team = null;
   let files = {
     decisionsInboxCount: 0,
     orchestrationLogCount: 0,
@@ -155,6 +156,7 @@ export function createDashboardStore(options = {}) {
   function initializeFromFiles(filesSnapshot = {}) {
     projectRoot = filesSnapshot.projectRoot ?? projectRoot ?? null;
     noSquad = Boolean(filesSnapshot.noSquad ?? !projectRoot);
+    team = filesSnapshot.team ?? null;
     files = {
       decisionsInboxCount: Number(filesSnapshot.files?.decisionsInboxCount ?? 0),
       orchestrationLogCount: Number(filesSnapshot.files?.orchestrationLogCount ?? 0),
@@ -365,6 +367,7 @@ export function createDashboardStore(options = {}) {
       generatedAt: toIso(currentNow),
       projectRoot,
       noSquad,
+      team,
       coordinator: stripInternal(coordinatorSnapshot),
       agents: agentSnapshots,
       activity: activity.map(snapshotActivityItem),

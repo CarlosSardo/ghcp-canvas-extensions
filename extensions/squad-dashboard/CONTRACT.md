@@ -199,6 +199,31 @@ Example:
 
 ## Amendments
 
+### 2026-12-04: Squad v2 and request-driven canvas activation
+
+- The runtime SDK entry is `@microsoft/copilot-sdk/extension`. The installed SDK accepts `joinSession({ canvases: [canvas] })`. `extension.json` uses `schemaVersion: 1` and `initialization: "module"`; the core imports and spreads its exact canvas/action declarations. No observer runs before the first canvas open, so request-driven activation is intentional.
+- `parseTeamMarkdown` also reads the official v2 `Built-in Support Agents` table and deduplicates normalized member ids. Markdown membership and live session usage/status remain authoritative for runtime cards; registry membership never makes an agent appear busy.
+- `SquadFilesSnapshot` and `Snapshot` add optional `team` context:
+  ```js
+  team: {
+    provenance: null | {
+      schema: 'squad-agent-provenance/v1', revision: number,
+      completeness: 'complete' | 'partial', pairState: string,
+      agents: [{ id, displayName, persistentName, role, universe, status, updatedAt }]
+    },
+    workstreams: [{ name, labelFilter, folderScope: string[], workflow, description }],
+    defaultWorkflow: null | 'branch-per-issue' | 'direct'
+  }
+  ```
+- Provenance comes from `.squad/casting-registry.json` with `schema_version: 1`; membership status is `active|inactive|retired`, not a runtime status. Invalid records produce `meta.errors` diagnostics; unsupported schemas remain unavailable. Read-only context JSON is capped at 256 KiB and rejects symlinks/out-of-tree paths.
+- A provenance registry can identify the project without a Markdown roster. Registry revisions are informational; this dashboard does not verify registry/history pair health.
+- Workstreams come from `.squad/workstreams.json`, falling back to the documented `.squad/streams.json` spelling **only when the canonical file is absent**. No config TypeScript is executed. No active workstream, installed version, health, completion metric, or backend is inferred from these files.
+- Working-tree-only context cannot resolve orphan/two-layer state branches. Missing context means unavailable, not an unhealthy or inactive team. Existing Markdown logs are historical file activity, not v2 liveness evidence.
+- Provenance, workstream, roster, routing and ceremony file changes trigger a coalesced reread. Reconnecting after an idle watcher also refreshes files; this preserves live usage and agent run state.
+- The UI adds a lazy Team insight tab, search/status filters (which never change totals), visible recoverable load errors and file diagnostics. Stable keyed card placement avoids redundant DOM moves and preserves focus during live updates.
+
+Official format references are pinned to [Squad v2.0.0 provenance](https://github.com/github/squad/blob/v2.0.0/packages/squad-sdk/src/casting/agent-provenance.ts), [workstream types](https://github.com/github/squad/blob/v2.0.0/packages/squad-sdk/src/streams/types.ts), [workstream loader](https://github.com/github/squad/blob/v2.0.0/packages/squad-sdk/src/streams/resolver.ts), and [roster template](https://github.com/github/squad/blob/v2.0.0/.squad-templates/roster.md).
+
 ### 2026-09-28T16:32:03+02:00: SDK verification corrections
 
 - `session.getEvents()` is async (`Promise<SessionEvent[]>`) and durable-history backfill may omit ephemeral events such as `session.idle`; live updates must still come from `session.on(...)`. Extension backfill normalizes the coordinator to idle after replay when the last durable root event is not `assistant.turn_start`.

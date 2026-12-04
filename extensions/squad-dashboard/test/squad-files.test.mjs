@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import {
@@ -111,7 +111,89 @@ test('parseTeamMarkdown parses members, human roster entries, and the coding age
   assert.equal(parsed.codingAgent?.kind, 'coding');
 });
 
-test('resolveProjectRoot walks upward to .squad/team.md and returns null when absent', async () => {
+test('v2 built-in support agents remain visible and duplicate member ids are deduped', () => {
+  const parsed = parseTeamMarkdown(`${FIXTURE_TEAM_MD}
+## Built-in Support Agents
+
+| Name | Role | Status |
+| --- | --- | --- |
+| Scribe | Session Logger | Silent |
+| Rai | RAI Reviewer | Active |
+`);
+  assert.equal(parsed.roster.filter(({ id }) => id === 'scribe').length, 1);
+  assert.equal(parsed.roster.find(({ id }) => id === 'rai').role, 'RAI Reviewer');
+});
+
+test('v2 provenance and workstreams expose membership separately from live status', async (t) => {
+  const scratch = await makeScratch('v2-context');
+  t.after(scratch.cleanup);
+  const squad = join(scratch.dir, '.squad');
+  await mkdir(squad);
+  await writeFile(join(squad, 'team.md'), FIXTURE_TEAM_MD);
+  await writeFile(join(squad, 'casting-registry.json'), JSON.stringify({
+    schema: 'squad-agent-provenance/v1', schema_version: 1, revision: 3, generated_at: '2026-12-04T10:00:00Z',
+    agents: {
+      lead: { display_name: 'Lead', persistent_name: 'Lead', role: 'Architect', universe: 'descriptive', status: 'active', created_at: '2026-12-04T10:00:00Z', updated_at: '2026-12-04T10:00:00Z' },
+      former: { display_name: 'Former', persistent_name: 'Former', role: 'Tester', universe: 'descriptive', status: 'retired', created_at: '2026-12-04T10:00:00Z', updated_at: '2026-12-04T10:00:00Z', retired_at: '2026-12-04T10:00:00Z' },
+      invalid: { display_name: 'Invalid', status: 'working' },
+    },
+  }));
+  await writeFile(join(squad, 'workstreams.json'), JSON.stringify({
+    defaultWorkflow: 'direct',
+    workstreams: [{ name: 'dashboard', labelFilter: 'team:dashboard', folderScope: ['extensions/squad-dashboard'] }],
+  }));
+  const snapshot = await readSquadFiles(scratch.dir);
+  assert.equal(snapshot.team.provenance.revision, 3);
+  assert.equal(snapshot.team.provenance.completeness, 'partial');
+  assert.deepEqual(snapshot.team.provenance.agents.map(({ status }) => status), ['active', 'retired']);
+  assert.equal(snapshot.team.workstreams[0].workflow, 'direct');
+  assert.deepEqual(snapshot.team.workstreams[0].folderScope, ['extensions/squad-dashboard']);
+  assert.ok(snapshot.errors.some((error) => error.includes('invalid agent record')));
+  assert.equal(snapshot.roster.some(({ id }) => id === 'former'), false, 'provenance does not invent a runtime roster member');
+});
+
+test('v2 context rejects unknown schemas, oversized/symlink files and falls back only for absent workstreams', async (t) => {
+  const scratch = await makeScratch('v2-invalid');
+  t.after(scratch.cleanup);
+  const squad = join(scratch.dir, '.squad');
+  await mkdir(squad);
+  await writeFile(join(squad, 'team.md'), FIXTURE_TEAM_MD);
+  await writeFile(join(squad, 'casting-registry.json'), '{"schema":"future","agents":{}}');
+  await writeFile(join(squad, 'streams.json'), JSON.stringify({ workstreams: [{ name: 'legacy', labelFilter: 'team:legacy' }] }));
+  let snapshot = await readSquadFiles(scratch.dir);
+  assert.equal(snapshot.team.provenance, null);
+  assert.equal(snapshot.team.workstreams[0].name, 'legacy');
+  assert.ok(snapshot.errors.some((error) => error.includes('unsupported provenance schema')));
+
+  await writeFile(join(squad, 'workstreams.json'), 'x'.repeat(256 * 1024 + 1));
+  snapshot = await readSquadFiles(scratch.dir);
+  assert.deepEqual(snapshot.team.workstreams, [], 'invalid canonical config must not silently use older config');
+  assert.ok(snapshot.errors.some((error) => error.includes('256 KiB')));
+
+  await writeFile(join(scratch.dir, 'outside.json'), '{"workstreams":[{"name":"outside"}]}');
+  await unlink(join(squad, 'workstreams.json'));
+  await symlink('../outside.json', join(squad, 'workstreams.json'));
+  snapshot = await readSquadFiles(scratch.dir);
+  assert.deepEqual(snapshot.team.workstreams, []);
+  assert.ok(snapshot.errors.some((error) => error.includes('must be a regular file')));
+});
+
+test('a v2 provenance-only project resolves without executing typed config or requiring Markdown roster', async (t) => {
+  const scratch = await makeScratch('v2-registry-only');
+  t.after(scratch.cleanup);
+  await mkdir(join(scratch.dir, '.squad'));
+  await writeFile(join(scratch.dir, '.squad/casting-registry.json'), JSON.stringify({
+    schema: 'squad-agent-provenance/v1', schema_version: 1, revision: 1, generated_at: '2026-12-04T10:00:00Z', agents: {},
+  }));
+  await writeFile(join(scratch.dir, 'squad.config.ts'), 'throw new Error("never execute config")');
+  assert.equal(await resolveProjectRoot({ projectPath: scratch.dir }), scratch.dir);
+  const snapshot = await readSquadFiles(scratch.dir);
+  assert.equal(snapshot.noSquad, false);
+  assert.deepEqual(snapshot.roster, []);
+  assert.equal(snapshot.team.provenance.revision, 1);
+});
+
+test('resolveProjectRoot walks upward to .squad/team.md and falls back to process cwd', async () => {
   const rootScratch = await makeTempDir('root-');
   const absentScratch = await makeTempDir('absent-');
   const root = rootScratch.dir;
@@ -123,7 +205,7 @@ test('resolveProjectRoot walks upward to .squad/team.md and returns null when ab
 
   try {
     assert.equal(await resolveProjectRoot({ projectPath: nested }), root);
-    assert.equal(await resolveProjectRoot({ projectPath: absent }), null);
+    assert.equal(await resolveProjectRoot({ projectPath: absent }), await resolveProjectRoot({ cwd: process.cwd() }));
   } finally {
     await rootScratch.cleanup();
     await absentScratch.cleanup();

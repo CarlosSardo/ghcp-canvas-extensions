@@ -1,8 +1,10 @@
 # Squad Dashboard
 
-A live Copilot canvas for [Squad](https://github.com/bradygaster/squad) projects. It shows your AI agent team at a glance: who is working, what they are doing, and how many tokens and AIU they have used.
+A live Copilot canvas for [Squad v2](https://github.github.io/squad/) projects, with support for existing Markdown teams. It shows your AI agent team at a glance: who is working, what they are doing, and how many tokens and AIU they have used.
 
 ![Squad Dashboard in demo mode](../../docs/screenshots/squad-dashboard.png)
+
+![Squad v2 Team view in demo mode](../../docs/screenshots/squad-dashboard-team.png)
 
 ## Features
 
@@ -10,6 +12,8 @@ A live Copilot canvas for [Squad](https://github.com/bradygaster/squad) projects
 - **Compact cards** showing the current task, tool, model, token and AIU totals, operation counters (tool calls, completed, failed) and elapsed time.
 - **Usage insights** for tokens and AIU per agent, per prompt and per session, plus by-model rollups. USD is shown only when you configure a rate.
 - **Activity feed** of recent session events and `.squad/` file changes (decisions, logs, orchestration).
+- **Squad v2 Team view** showing versioned agent provenance and workstreams (label filters, folder scopes and workflow). Built-in support agents remain visible when the v2 roster lists them separately.
+- **Fast navigation:** searchable roster, status filtering and keyboard-accessible insight tabs. Only the visible insight view is rendered during updates.
 - **Dark/light toggle**, saved in `localStorage` and otherwise following the host theme.
 - **Demo mode:** append `?demo=1` to the canvas URL to load `ui/demo-snapshot.json` with simulated updates instead of live session events. This also works when `ui/` is served by any static file server.
 
@@ -25,7 +29,11 @@ Ask Copilot to *"open the Squad Dashboard canvas"* (canvas ID `squad-dashboard`)
 { "projectPath": "/path/to/project" }
 ```
 
-The project is found by walking up from `input.projectPath`, then the session's working directory, then the process working directory, until a folder with `.squad/team.md` is found. If there is none, the canvas opens in an empty "no Squad" state.
+The project is found by walking up from `input.projectPath`, then the session's working directory, then the process working directory, until a folder with `.squad/team.md` or the v2 `.squad/casting-registry.json` is found. If there is none, the canvas opens in an empty "no Squad" state.
+
+The Team view reads the official [v2 provenance format](https://github.com/github/squad/blob/v2.0.0/packages/squad-sdk/src/casting/agent-provenance.ts) and [workstream configuration](https://github.com/github/squad/blob/v2.0.0/packages/squad-sdk/src/streams/types.ts). It prefers `.squad/workstreams.json` and accepts the documentation's `.squad/streams.json` spelling only when the canonical file is missing. Registry membership (`active`, `inactive`, `retired`) is not a live runtime status. JSON context reads are bounded and never execute `squad.config.ts`.
+
+Legacy Markdown teams still work. Missing provenance/workstreams means unavailable context, not an unhealthy team. The dashboard reads working-tree state only, not the orphan/two-layer `squad-state` branch or remote state backends, and does not invoke `squad health` or guess the installed Squad version. Squad v2 does not routinely write historical Markdown logs; session events, not missing log files, drive live status.
 
 ## Configuration
 
@@ -49,7 +57,8 @@ Usage data is best-effort. `assistant.usage` events are live-only, so history th
 
 `extension.mjs` → `lib/extension-core.mjs` → `lib/server.mjs` + `lib/store.mjs` + `lib/squad-files.mjs` → `ui/`
 
-- `extension.mjs` is the thin ESM entry. It passes `joinSession`, `createCanvas` and `CanvasError` from `@github/copilot-sdk/extension` to the core.
+- `extension.json` advertises the canvas without starting a process; activation happens on first open. Its declarations are shared with the runtime to prevent drift.
+- `extension.mjs` is the thin ESM entry. It passes `joinSession`, `createCanvas` and `CanvasError` from the installed `@microsoft/copilot-sdk/extension` to the core.
 - `lib/extension-core.mjs` declares the canvas and its actions, wires live session events and non-blocking history backfill, and caches usage metrics.
 - `lib/server.mjs` is the loopback HTTP server: static UI, REST API, SSE, Host/Origin checks, ETags, and gzip/brotli compression.
 - `lib/store.mjs` is the pure reducer and state model for agents, activity, prompts and usage.
@@ -57,6 +66,8 @@ Usage data is best-effort. `assistant.usage` events are live-only, so history th
 - `ui/` holds the browser UI (`index.html`, `app.js`, `styles.css`) and `demo-snapshot.json`.
 
 The canvas returns its URL as soon as the server is listening, while history backfill continues in the background (`snapshot.meta.backfill`). The UI stays idle-cheap: rendering and demo ticks pause while the page is hidden, one elapsed-time timer is shared, and DOM writes are batched.
+
+The file watcher pauses when no browser is connected. Reconnecting rereads the team so changes made while idle are not lost. Roster and installation changes also refresh automatically while connected.
 
 ## Tests
 
@@ -87,6 +98,8 @@ SQUAD_DASHBOARD_BENCH_LOG=/path/to/events.jsonl node --expose-gc bench/store-ben
 ```
 
 The benchmark prints one JSON line per pass, with events/s, heap and RSS, and snapshot time. The real-log pass is reported as skipped when no log is given.
+
+The browser responsiveness regression in `test/ui-responsiveness.test.mjs` measures 10 task/usage delta batches against the demo fixture, two animation frames apart. The v2 update reduced roster child-list mutations from **200 to 0** and hidden insight mutations from **1,226 to 0**, while retaining keyboard focus. These are DOM-work counts, not a claim about every host's latency. The existing 50k-event store benchmark remains separate; no real session log was used for these measurements.
 
 ## Logs
 

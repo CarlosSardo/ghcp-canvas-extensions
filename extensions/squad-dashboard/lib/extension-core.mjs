@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createDashboardServer } from "./server.mjs";
 import { readSquadFiles, resolveProjectRoot, watchSquadFiles } from "./squad-files.mjs";
 import { createDashboardStore } from "./store.mjs";
+import manifest from "../extension.json" with { type: "json" };
 
 const DEFAULT_EXTENSION_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const LOG_LIMIT_BYTES = 512 * 1024;
@@ -34,13 +35,8 @@ const TRACKED_SESSION_EVENT_TYPES = new Set([
   "user.message",
 ]);
 
-export const inputSchema = {
-  type: "object",
-  properties: {
-    projectPath: { type: "string" },
-  },
-  additionalProperties: false,
-};
+const [canvasDeclaration] = manifest.canvases;
+export const inputSchema = canvasDeclaration.inputSchema;
 
 export const emptyInputSchema = {
   type: "object",
@@ -564,6 +560,9 @@ export async function createSquadDashboardExtension({
             (fileEvent) => {
               try {
                 entry.store.ingestFileEvent(fileEvent);
+                if (["team", "installation", "provenance", "routing", "ceremony"].includes(fileEvent.kind)) {
+                  void refreshFiles(entry);
+                }
               } catch (error) {
                 log(`ingestFileEvent failed: ${error?.stack ?? error}`);
               }
@@ -655,6 +654,7 @@ export async function createSquadDashboardExtension({
       log,
       onActive: () => {
         safeWatcherCall(entry.watcher, "resume", log);
+        void refreshFiles(entry);
         startUsagePolling(entry);
       },
       onIdle: () => {
@@ -664,6 +664,22 @@ export async function createSquadDashboardExtension({
       getUsage: () => refreshUsageCache(entry),
     });
     return entry.server;
+  }
+
+  function refreshFiles(entry) {
+    entry.filesRefreshRequested = true;
+    if (entry.filesRefreshPromise) return entry.filesRefreshPromise;
+    entry.filesRefreshPromise = (async () => {
+      do {
+        entry.filesRefreshRequested = false;
+        await entry.store.refresh();
+      } while (entry.filesRefreshRequested);
+    })().catch((error) => {
+      log(`Squad files refresh failed: ${error?.stack ?? error}`);
+    }).finally(() => {
+      entry.filesRefreshPromise = undefined;
+    });
+    return entry.filesRefreshPromise;
   }
 
   function getInstanceStore(ctx) {
@@ -761,10 +777,7 @@ export async function createSquadDashboardExtension({
   }
 
   const dashboardCanvas = createCanvas({
-    id: "squad-dashboard",
-    displayName: DASHBOARD_TITLE,
-    description: "Live dashboard for Squad agents, activity, usage, files, and notes.",
-    inputSchema,
+    ...canvasDeclaration,
     actions: [
       {
         name: "get_snapshot",
@@ -800,7 +813,10 @@ export async function createSquadDashboardExtension({
           return getInstanceStore(ctx).setNote(input.agentId, input.note);
         }),
       },
-    ],
+    ].map(({ name, handler }) => ({
+      ...canvasDeclaration.actions.find((action) => action.name === name),
+      handler,
+    })),
     open: openDashboard,
     onClose: closeDashboard,
   });

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createSquadDashboardExtension } from '../lib/extension-core.mjs';
 import { makeScratch } from './helpers/scratch.mjs';
 import { waitFor } from './helpers/wait.mjs';
+import manifest from '../extension.json' with { type: 'json' };
 
 const baseTime = Date.parse('2026-09-30T09:10:00.000Z');
 
@@ -112,6 +113,35 @@ function openSse(url) {
     req.on('error', reject);
   });
 }
+
+test('lazy activation manifest exactly matches the registered canvas and actions', async (t) => {
+  const { canvas } = await startHarness(t);
+  const { open, onClose, actions, ...declaration } = canvas;
+  assert.equal(manifest.schemaVersion, 1);
+  assert.equal(manifest.initialization, 'module');
+  assert.deepEqual({
+    ...declaration,
+    actions: actions.map(({ handler, ...action }) => {
+      assert.equal(typeof handler, 'function');
+      return action;
+    }),
+  }, manifest.canvases[0]);
+  assert.equal(typeof open, 'function');
+  assert.equal(typeof onClose, 'function');
+});
+
+test('connecting refreshes files changed while the dashboard watcher was idle', async (t) => {
+  const { canvas, root } = await startHarness(t);
+  const opened = await canvas.open(openCtx(root));
+  await writeFile(path.join(root, '.squad/team.md'), '# Team\n\n## Members\n\n| Name | Role |\n| --- | --- |\n| New Agent | Testing |\n');
+  const connection = await openSse(opened.url);
+  t.after(() => { connection.req.destroy(); connection.res.destroy(); });
+  const action = canvas.actions.find(({ name }) => name === 'get_snapshot');
+  await waitFor(async () => {
+    const snapshot = await action.handler(openCtx(root));
+    return snapshot.agents.some(({ id }) => id === 'new-agent');
+  });
+});
 
 test('open returns before slow backfill, reports progress, buffers live events, dedupes, and is idempotent', async (t) => {
   const backfill = deferred();

@@ -3,6 +3,61 @@
   "generatedAt": "2026-09-30T08:18:00+02:00",
   "projectRoot": "/home/you/projects/demo",
   "noSquad": false,
+  "team": {
+    "provenance": {
+      "schema": "squad-agent-provenance/v1",
+      "revision": 1,
+      "completeness": "complete",
+      "pairState": "Demo registry; not live team state",
+      "diagnostic": "Synthetic demo context for illustration only; these memberships and workstreams are not live project state.",
+      "agents": [
+        {
+          "id": "lead",
+          "displayName": "Lead",
+          "persistentName": "demo-lead",
+          "role": "Lead",
+          "universe": "Synthetic demo",
+          "status": "active",
+          "updatedAt": "2026-09-30T08:00:00+02:00"
+        },
+        {
+          "id": "frontend",
+          "displayName": "Frontend",
+          "persistentName": "demo-frontend",
+          "role": "Frontend Dev",
+          "universe": "Synthetic demo",
+          "status": "active",
+          "updatedAt": "2026-09-30T08:00:00+02:00"
+        },
+        {
+          "id": "demo-retired-member",
+          "displayName": "Retired demo member",
+          "persistentName": "demo-retired",
+          "role": "Previous demo contributor",
+          "universe": "Synthetic demo",
+          "status": "retired",
+          "updatedAt": "2026-09-29T12:00:00+02:00"
+        }
+      ]
+    },
+    "workstreams": [
+      {
+        "name": "Demo dashboard UI",
+        "labelFilter": "area:ui",
+        "folderScope": ["extensions/squad-dashboard/ui/"],
+        "workflow": "branch-per-issue",
+        "description": "Synthetic scope for dashboard interaction and accessibility."
+      },
+      {
+        "name": "Demo browser verification",
+        "labelFilter": "area:tests",
+        "folderScope": ["extensions/squad-dashboard/test/"],
+        "workflow": "branch-per-issue",
+        "description": "Synthetic scope for browser regressions and responsive layouts."
+      }
+    ],
+    "defaultWorkflow": "branch-per-issue"
+  },
   "coordinator": {
     "status": "thinking",
     "currentTask": "Coordinating dashboard v2 polish and verification",

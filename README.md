@@ -12,7 +12,7 @@ A Canvas extension is an `extension.mjs` file Copilot starts as a separate Node 
 
 | Extension | Description | Folder |
 | --- | --- | --- |
-| **Squad Dashboard** | Live roster, status, activity and token/AIU usage for a [Squad](https://github.com/github/squad) AI agent team. | [`extensions/squad-dashboard`](extensions/squad-dashboard/) |
+| **Squad Dashboard** | Fast, searchable live roster and token/AIU usage for [Squad v2](https://github.github.io/squad/), with agent provenance, workstreams, keyboard-accessible insight tabs and automatic file refresh. [Preview](docs/screenshots/squad-dashboard.png). | [`extensions/squad-dashboard`](extensions/squad-dashboard/) |
 | **Dagger Runs** | Local Dagger CI/CD runs with live progress (completed/running/pending spans, last telemetry), Started/Finished dates, nested waterfall timing, root-cause logs, cached work, external-terminal capture and durable history. | [`extensions/dagger-runs`](extensions/dagger-runs/) |
 
 ## Install
