@@ -96,6 +96,10 @@ again. Do not reinitialize or recast this team. Markdown team configuration and 
 local state backend remain supported in v2; converting to `squad.config.ts` or a
 branch-backed state backend is optional, not part of this migration.
 
+If you prefer an installed CLI, use `npm install -g @bradygaster/squad-cli@2.0.0`
+on Node.js 22.5+, then run `squad upgrade`, `squad doctor` and `squad health --json`
+from this repository. For a new repository only, run `squad init` instead of `upgrade`.
+
 The v2 upgrade preserves casting originals under `.squad/casting/legacy-archive-*/`
 and manages `registry.json`, `history.json` and `registry-history.commit.json` as a
 consistent set. Commit them together; do not hand-edit one file in isolation.
