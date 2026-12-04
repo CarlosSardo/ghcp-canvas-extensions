@@ -84,6 +84,7 @@ export function createDashboardStore(options = {}) {
 
   let projectRoot = config.projectRoot ?? null;
   let noSquad = !projectRoot;
+  let team = null;
   let files = {
     decisionsInboxCount: 0,
     orchestrationLogCount: 0,
@@ -155,6 +156,7 @@ export function createDashboardStore(options = {}) {
   function initializeFromFiles(filesSnapshot = {}) {
     projectRoot = filesSnapshot.projectRoot ?? projectRoot ?? null;
     noSquad = Boolean(filesSnapshot.noSquad ?? !projectRoot);
+    team = filesSnapshot.team ?? null;
     files = {
       decisionsInboxCount: Number(filesSnapshot.files?.decisionsInboxCount ?? 0),
       orchestrationLogCount: Number(filesSnapshot.files?.orchestrationLogCount ?? 0),
@@ -185,7 +187,7 @@ export function createDashboardStore(options = {}) {
       rosterOrder.set(member.id, rosterOrder.size);
       nextRosterIds.add(member.id);
 
-      const agent = ensureAgent(member.id, rosterMember);
+      const agent = ensureAgent(member.id, { ...rosterMember, rosterOnly: true });
       agent.name = rosterMember.name;
       agent.role = rosterMember.role;
       agent.badge = rosterMember.badge;
@@ -196,6 +198,10 @@ export function createDashboardStore(options = {}) {
 
     for (const agent of agents.values()) {
       if (agent.roster && !nextRosterIds.has(agent.id)) {
+        if (!agent._observed) {
+          agents.delete(agent.id);
+          continue;
+        }
         agent.roster = false;
         agent.kind = 'unknown';
         markAgentDirty(agent);
@@ -365,6 +371,7 @@ export function createDashboardStore(options = {}) {
       generatedAt: toIso(currentNow),
       projectRoot,
       noSquad,
+      team,
       coordinator: stripInternal(coordinatorSnapshot),
       agents: agentSnapshots,
       activity: activity.map(snapshotActivityItem),
@@ -1047,7 +1054,10 @@ export function createDashboardStore(options = {}) {
   function ensureAgent(id, seed = {}) {
     const normalized = normalizeAgentKey(id) || String(id || `unknown-${agentSequence + 1}`);
     let agent = agents.get(normalized);
-    if (agent) return agent;
+    if (agent) {
+      if (!seed.rosterOnly) agent._observed = true;
+      return agent;
+    }
 
     const roster = rosterById.get(normalized);
     agent = {
@@ -1077,6 +1087,7 @@ export function createDashboardStore(options = {}) {
       byModel: new Map(),
       run: null,
       _sequence: agentSequence,
+      _observed: !seed.rosterOnly,
       _version: 0,
       _cache: null,
     };

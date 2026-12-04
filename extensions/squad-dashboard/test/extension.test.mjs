@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createSquadDashboardExtension } from '../lib/extension-core.mjs';
 import { makeScratch } from './helpers/scratch.mjs';
 import { waitFor } from './helpers/wait.mjs';
+import manifest from '../extension.json' with { type: 'json' };
 
 const baseTime = Date.parse('2026-09-30T09:10:00.000Z');
 
@@ -24,7 +25,7 @@ function event(id, type, data = {}, at = 0) {
 async function writeSquad(root) {
   const squadRoot = path.join(root, '.squad');
   await mkdir(path.join(squadRoot, 'decisions', 'inbox'), { recursive: true });
-  await writeFile(path.join(squadRoot, 'team.md'), `# Team\n\n| Name | Role | Charter | Badge |\n| --- | --- | --- | --- |\n| Gameplay | Game Logic | .squad/agents/gameplay/charter.md | 🎮 Gameplay |\n\n## Coding Agent → Capabilities\n\n- 🟢 Good fit: tests\n`, 'utf8');
+  await writeFile(path.join(squadRoot, 'team.md'), `# Team\n\n## Members\n\n| Name | Role | Charter | Badge |\n| --- | --- | --- | --- |\n| Gameplay | Game Logic | .squad/agents/gameplay/charter.md | 🎮 Gameplay |\n\n## Coding Agent → Capabilities\n\n- 🟢 Good fit: tests\n`, 'utf8');
 }
 
 function deferred() {
@@ -37,11 +38,11 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function createHarness({ getEvents, getMetrics } = {}) {
+function createHarness({ getEvents, getMetrics, mcp } = {}) {
   const handlers = new Set();
   const canvases = [];
   const session = {
-    rpc: { usage: { getMetrics: getMetrics ?? (async () => ({ modelMetrics: {}, totalPremiumRequestCost: 0, totalUserRequests: 0, totalApiDurationMs: 0, sessionStartTime: new Date(baseTime).toISOString(), codeChanges: {} })) } },
+    rpc: { mcp, usage: { getMetrics: getMetrics ?? (async () => ({ modelMetrics: {}, totalPremiumRequestCost: 0, totalUserRequests: 0, totalApiDurationMs: 0, sessionStartTime: new Date(baseTime).toISOString(), codeChanges: {} })) } },
     getEvents: getEvents ?? (async () => []),
     on(handler) {
       handlers.add(handler);
@@ -80,6 +81,7 @@ async function startHarness(t, options = {}) {
     extensionRoot: path.resolve('.'),
     logFile: path.join(scratch.dir, 'extension.log'),
     cwd: () => scratch.dir,
+    readHealth: options.readHealth ?? (async () => ({ state: 'unavailable', error: 'Test CLI unavailable' })),
   });
   t.after(() => controller.closeAll());
   return { ...harness, controller, canvas: harness.canvases[0], root: scratch.dir };
@@ -88,6 +90,110 @@ async function startHarness(t, options = {}) {
 function openCtx(root, instanceId = 'dashboard-1') {
   return { instanceId, input: { projectPath: root }, session: { workingDirectory: root } };
 }
+
+function healthReport(root, stateBackend = 'local') {
+  return {
+    state: 'ready', schema: 'squad-health/v1', status: 'pass', checks: [],
+    metadata: { cliVersion: '2.0.0', sdkVersion: '2.0.0', stateBackend,
+      resolvedSquadDir: path.join(root, '.squad'), resolvedTeamRoot: root },
+  };
+}
+
+test('opening never waits for native health or briefly publishes the wrong local team', async (t) => {
+  const pending = deferred();
+  const { canvas, controller, root } = await startHarness(t, { readHealth: () => pending.promise });
+  const nativeRoot = path.join(root, 'resolved-team');
+  await writeSquad(nativeRoot);
+  await writeFile(path.join(nativeRoot, '.squad/team.md'), '# Team\n\n## Members\n\n| Name | Role |\n| --- | --- |\n| Native Agent | Design |\n');
+  const before = performance.now();
+  await canvas.open(openCtx(root));
+  assert.ok(performance.now() - before < 500);
+  const entry = [...controller.stores.values()][0];
+  assert.equal(entry.store.getSnapshot().team.runtime.health.state, 'pending');
+  assert.equal(entry.store.getSnapshot().agents.length, 0, 'must not publish provisional local members');
+  pending.resolve(healthReport(nativeRoot));
+  await waitFor(() => entry.store.getSnapshot().agents.some(({ id }) => id === 'native-agent'));
+  const snapshot = entry.store.getSnapshot();
+  assert.equal(snapshot.agents.some(({ id }) => id === 'gameplay'), false);
+  assert.equal(snapshot.team.runtime.health.metadata.resolvedTeamRoot, nativeRoot);
+  assert.equal(snapshot.team.runtime.bridge.state, 'unavailable');
+  assert.equal(entry.watchedSquadRoot, path.join(nativeRoot, '.squad'));
+  assert.equal(entry.nativePollTimer, undefined, 'opening without viewers must not poll');
+});
+
+test('connected v2 state is primary and explicit refresh replaces fallback without inventing runtime activity', async (t) => {
+  let projectRoot;
+  let connected = false;
+  const healthCalls = [];
+  const keys = [];
+  const registry = {
+    schema: 'squad-agent-provenance/v1', schema_version: 1, revision: 1, generated_at: new Date(baseTime).toISOString(),
+    agents: { native: { display_name: 'Native', persistent_name: 'Native', role: 'Bridge member', universe: 'Original',
+      status: 'active', created_at: new Date(baseTime).toISOString(), updated_at: new Date(baseTime).toISOString() } },
+  };
+  const state = {
+    'team.md': '# Team\n\n## Members\n\n| Name | Role |\n| --- | --- |\n| Native | Outdated Markdown role |\n',
+    'casting-registry.json': JSON.stringify(registry),
+    'casting-history.json': JSON.stringify({ universe_usage_history: ['Original'], assignment_cast_snapshots: { first: [] } }),
+    'workstreams.json': JSON.stringify({ defaultWorkflow: 'direct', workstreams: [{ name: 'UI', labelFilter: 'area:ui' }] }),
+  };
+  const { canvas, controller, root } = await startHarness(t, {
+    readHealth: async (target, options) => { projectRoot = target; healthCalls.push(options); return healthReport(target); },
+    mcp: {
+      async listConfigured() { return { servers: [{ name: 'squad_state', enabled: true, live: { status: connected ? 'connected' : 'disconnected' } }] }; },
+      async callTool({ toolName, arguments: args }) {
+        if (toolName === 'squad_state_health') return { content: [{ type: 'text', text: `Health metadata: ${JSON.stringify({
+          schema: 'squad-state-health/v1', ...healthReport(projectRoot, 'remote').metadata, bridgeVersion: '2.0.0',
+        })}` }] };
+        keys.push(args.key);
+        assert.ok(Object.hasOwn(state, args.key));
+        return { content: [{ type: 'text', text: state[args.key] }] };
+      },
+    },
+  });
+  const opened = await canvas.open(openCtx(root));
+  const entry = [...controller.stores.values()][0];
+  await waitFor(() => entry.store.getSnapshot().agents.some(({ id }) => id === 'gameplay'));
+  connected = true;
+  const snapshot = await canvas.actions.find(({ name }) => name === 'refresh').handler(openCtx(root));
+  assert.equal(snapshot.team.runtime.bridge.state, 'ready');
+  assert.equal(snapshot.team.runtime.bridge.metadata.stateBackend, 'remote');
+  assert.equal(snapshot.team.rosterSource, 'provenance-registry');
+  assert.equal(snapshot.agents.find(({ id }) => id === 'native').role, 'Bridge member');
+  assert.equal(snapshot.agents.find(({ id }) => id === 'native').status, 'idle', 'active membership is not running');
+  assert.equal(snapshot.agents.some(({ id }) => id === 'gameplay'), false, 'unobserved fallback members must be removed');
+  assert.deepEqual(snapshot.team.castingHistory, { state: 'available', universeEntries: 1, assignmentSnapshots: 1 });
+  assert.equal(snapshot.team.workstreams[0].name, 'UI');
+  assert.deepEqual(new Set(keys), new Set(Object.keys(state)));
+  assert.equal(healthCalls.at(-1).force, true);
+  assert.equal(entry.watcher, undefined, 'remote state must not watch stale local files');
+  const callsBefore = healthCalls.length;
+  const response = await fetch(`${opened.url}/api/refresh`, { method: 'POST' });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).team.runtime.bridge.state, 'ready');
+  assert.equal(healthCalls.length, callsBefore + 1, 'HTTP refresh also forces native health');
+  assert.equal(healthCalls.at(-1).force, true);
+});
+
+test('remote or denied state never bypasses the bridge with stale local files', async (t) => {
+  for (const denied of [false, true]) {
+    const { canvas, controller, root } = await startHarness(t, {
+      readHealth: async (target) => healthReport(target, 'remote'),
+      ...(denied ? { mcp: {
+        async listConfigured() { return { servers: [{ name: 'squad_state', enabled: true, live: { status: 'connected' } }] }; },
+        async callTool() { throw new Error('Permission denied'); },
+      } } : {}),
+    });
+    await canvas.open(openCtx(root));
+    const entry = [...controller.stores.values()][0];
+    await waitFor(() => entry.store.getSnapshot().team.runtime.bridge.state !== 'pending');
+    const snapshot = entry.store.getSnapshot();
+    assert.equal(snapshot.agents.some(({ id }) => id === 'gameplay'), false);
+    assert.ok(snapshot.meta.errors.length > 0);
+    assert.equal(snapshot.team.runtime.bridge.state, denied ? 'error' : 'unavailable');
+    assert.equal(entry.watcher, undefined);
+  }
+});
 
 function getJson(url) {
   return new Promise((resolve, reject) => {
@@ -112,6 +218,35 @@ function openSse(url) {
     req.on('error', reject);
   });
 }
+
+test('lazy activation manifest exactly matches the registered canvas and actions', async (t) => {
+  const { canvas } = await startHarness(t);
+  const { open, onClose, actions, ...declaration } = canvas;
+  assert.equal(manifest.schemaVersion, 1);
+  assert.equal(manifest.initialization, 'module');
+  assert.deepEqual({
+    ...declaration,
+    actions: actions.map(({ handler, ...action }) => {
+      assert.equal(typeof handler, 'function');
+      return action;
+    }),
+  }, manifest.canvases[0]);
+  assert.equal(typeof open, 'function');
+  assert.equal(typeof onClose, 'function');
+});
+
+test('connecting refreshes files changed while the dashboard watcher was idle', async (t) => {
+  const { canvas, root } = await startHarness(t);
+  const opened = await canvas.open(openCtx(root));
+  await writeFile(path.join(root, '.squad/team.md'), '# Team\n\n## Members\n\n| Name | Role |\n| --- | --- |\n| New Agent | Testing |\n');
+  const connection = await openSse(opened.url);
+  t.after(() => { connection.req.destroy(); connection.res.destroy(); });
+  const action = canvas.actions.find(({ name }) => name === 'get_snapshot');
+  await waitFor(async () => {
+    const snapshot = await action.handler(openCtx(root));
+    return snapshot.agents.some(({ id }) => id === 'new-agent');
+  });
+});
 
 test('open returns before slow backfill, reports progress, buffers live events, dedupes, and is idempotent', async (t) => {
   const backfill = deferred();
@@ -162,11 +297,13 @@ test('onClose closes server resources, clears usage polling, and removes live su
   res.resume();
   await waitFor(() => entry.server.clientCount() === 1);
   assert.ok(entry.usagePollTimer, 'SSE activity starts the usage poll timer');
+  assert.ok(entry.nativePollTimer, 'SSE activity starts bounded native state polling');
 
   req.destroy();
   await canvas.onClose(openCtx(root));
   assert.equal(entry.server, undefined, 'server reference is cleared after close');
   assert.equal(entry.usagePollTimer, undefined, 'usage poll timer is cleared after close');
+  assert.equal(entry.nativePollTimer, undefined, 'native state poll timer is cleared after close');
   assert.equal(session.subscriptionCount(), 0, 'SDK live subscription is removed after the final instance closes');
 
   await assert.rejects(() => getJson(`${opened.url}/api/snapshot`), /ECONNREFUSED|socket hang up|fetch failed/);

@@ -153,8 +153,8 @@ test('ui runtime keeps tabs accessible, backfill visible, screenshots clean', { 
           assert.equal(await page.locator('#tab-agents').getAttribute('tabindex'), '-1', 'previous tab leaves tab order');
           assert.equal(await page.locator('#tab-prompts').getAttribute('tabindex'), '0', 'selected tab becomes tab stop');
           await page.keyboard.press('End');
-          await waitSelected(page, '#tab-activity');
-          assert.equal(await page.locator('#tab-activity').getAttribute('aria-selected'), 'true', 'End selects last tab');
+          await waitSelected(page, '#tab-team');
+          assert.equal(await page.locator('#tab-team').getAttribute('aria-selected'), 'true', 'End selects last tab');
           await page.keyboard.press('Home');
           await waitSelected(page, '#tab-agents');
           assert.equal(await page.locator('#tab-agents').getAttribute('aria-selected'), 'true', 'Home selects first tab');

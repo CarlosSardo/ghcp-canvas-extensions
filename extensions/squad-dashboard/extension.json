@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "initialization": "module",
+  "canvases": [
+    {
+      "id": "squad-dashboard",
+      "displayName": "Squad Dashboard",
+      "description": "Inspect Squad v2 runtime health, team state, live agent activity and usage.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "projectPath": { "type": "string" } },
+        "additionalProperties": false
+      },
+      "actions": [
+        {
+          "name": "get_snapshot",
+          "description": "Return the current Squad dashboard snapshot.",
+          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+          "name": "refresh",
+          "description": "Refresh native Squad health and team state, then return the latest snapshot.",
+          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+          "name": "get_usage",
+          "description": "Return the current Squad dashboard usage summary.",
+          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+          "name": "set_note",
+          "description": "Set an operator note for one Squad agent.",
+          "inputSchema": {
+            "type": "object",
+            "properties": { "agentId": { "type": "string" }, "note": { "type": "string" } },
+            "required": ["agentId", "note"],
+            "additionalProperties": false
+          }
+        }
+      ]
+    }
+  ]
+}

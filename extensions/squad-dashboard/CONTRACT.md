@@ -25,8 +25,8 @@ This contract describes the integrated extension. Phase ownership may vary by sq
   - `refresh(input?: {}) -> Snapshot`
   - `set_note(input:{ agentId:string, note:string }) -> AgentSnapshot|null` (unknown agent id returns `null`)
 - Responsibilities: `joinSession`, `createCanvas`, open/backfill, `session.on(...)` live wiring, `session.getEvents()` replay once per store, create/close server, and throw `new CanvasError(code,msg)` only across the SDK boundary.
-- Project root resolution order in `open(ctx)`: `ctx.input.projectPath` → `ctx.session?.workingDirectory` → `process.cwd()`, then walk upward for `.squad/team.md`. If none, open with empty `noSquad:true` snapshot.
-- `open()` returns after server listen plus `.squad` file initialization; it starts durable event backfill asynchronously and never waits for full history replay. Measured on the real log: open 38.6 ms after the fix, down from about 1243 ms; peak RSS 405 MiB, down from 571 MiB.
+- Legacy project discovery order: `ctx.input.projectPath` → `ctx.session?.workingDirectory` → `process.cwd()`, walking upward for `.squad/team.md` or `.squad/casting-registry.json`. Native health's resolved team directory takes precedence after asynchronous discovery.
+- `open()` returns after server listen without waiting for native health, backend state or history replay. Initial context is pending, not provisional membership from a potentially unrelated local team. If no supported team is subsequently found, the snapshot becomes `noSquad:true`.
 - During async backfill, live session events are buffered, then flushed after backfill; store `event.id` dedupe remains the final idempotency guard.
 - Usage RPC (`session.rpc.usage.getMetrics()`) is cached per store with single-flight refresh and a 5 s TTL. Polling runs every 10 s only while at least one SSE client is connected. Successful mapped metrics call `store.applyLiveUsageMetrics()`.
 - Premium request metrics are dashboard usage metrics and AIU/cost counters, never USD unless pricing is explicitly configured.
@@ -35,7 +35,7 @@ This contract describes the integrated extension. Phase ownership may vary by sq
 ### `lib/server.mjs` (no SDK import)
 
 ```js
-export async function createDashboardServer({ store, uiDir, log, onActive, onIdle, getUsage } = {})
+export async function createDashboardServer({ store, uiDir, log, onActive, onIdle, getUsage, refresh } = {})
 // -> Promise<{ url:string, close():Promise<void> }>
 ```
 
@@ -49,7 +49,7 @@ export async function createDashboardServer({ store, uiDir, log, onActive, onIdl
   - `GET /app.js`, `/styles.css`, `/demo-snapshot.json` → static assets
   - `GET /api/snapshot` → `Snapshot` JSON
   - `GET /api/usage` → live cached/reducer `Usage` JSON
-  - `POST /api/refresh` → calls `store.refresh()`; returns `Snapshot`
+  - `POST /api/refresh` → calls injected native refresh, or `store.refresh()` without one; returns `Snapshot`
   - `POST /api/note` body `{agentId,note}` → `AgentSnapshot`; unknown `agentId` returns `404` once the server observes `store.setNote()` returning `null`
   - `GET /events` → SSE
   - other protected route → `404` JSON `{error:'not_found'}`
@@ -63,8 +63,8 @@ export async function createDashboardServer({ store, uiDir, log, onActive, onIdl
 export function normalizeAgentKey(nameOrDescription)
 export function parseTeamMarkdown(markdown) // -> { roster: RosterMember[], codingAgent?: RosterMember }
 export async function resolveProjectRoot({ projectPath, cwd, sessionWorkingDirectory } = {}) // -> string|null
-export async function readSquadFiles(projectRoot, { maxItems = 50 } = {}) // -> SquadFilesSnapshot
-export function watchSquadFiles(projectRoot, onFileEvent, { signal } = {}) // -> { close():void }
+export async function readSquadFiles(projectRoot, { maxItems = 50, squadRoot, readState } = {}) // -> SquadFilesSnapshot
+export function watchSquadFiles(projectRoot, onFileEvent, { signal, squadRoot } = {}) // -> { close():void, pause():void, resume():void }
 ```
 
 - Parse `.squad/team.md` Members and Coding Agent tables. Roster member shape: `{ id, name, role, charter, badge, kind:'member'|'coding'|'human' }`.
@@ -198,6 +198,41 @@ Example:
 - Recoverable SSE `event: error` messages are rendered as activity and do not force reconnect.
 
 ## Amendments
+
+### 2026-12-04: Squad v2 and request-driven canvas activation
+
+- The runtime SDK entry is `@microsoft/copilot-sdk/extension`. The installed SDK accepts `joinSession({ canvases: [canvas] })`. `extension.json` uses `schemaVersion: 1` and `initialization: "module"`; the core imports and spreads its exact canvas/action declarations. No observer runs before the first canvas open, so request-driven activation is intentional.
+- `parseTeamMarkdown` also reads the official v2 `Built-in Support Agents` table and deduplicates normalized member ids. A nonempty supported provenance registry supplies non-retired roster members, with Markdown supplying human/coding metadata and falling back for empty/missing registries. Only live session evidence makes a member busy. Removed fallback members are dropped unless actually observed in session/file events; existing observed runs and usage survive.
+- `SquadFilesSnapshot` and `Snapshot` add optional `team` context:
+  ```js
+  team: {
+    provenance: null | {
+      schema: 'squad-agent-provenance/v1', revision: number,
+      completeness: 'complete' | 'partial', pairState: string,
+      agents: [{ id, displayName, persistentName, role, universe, status, updatedAt }]
+    },
+    workstreams: [{ name, labelFilter, folderScope: string[], workflow, description }],
+    defaultWorkflow: null | 'branch-per-issue' | 'direct',
+    rosterSource?: 'provenance-registry' | 'markdown-fallback',
+    castingHistory?: { state:'missing'|'invalid'|'available', universeEntries?:number, assignmentSnapshots?:number },
+    runtime?: {
+      health: { state:'pending'|'ready'|'unavailable'|'error', schema?:'squad-health/v1', status?:string, metadata?:object, checks?:object[], error?:string, fetchedAt?:string },
+      bridge: { state:'pending'|'ready'|'unavailable'|'error', metadata?:object, error?:string }
+    }
+  }
+  ```
+- Provenance comes from `.squad/casting-registry.json` with `schema_version: 1`; membership status is `active|inactive|retired`, not a runtime status. Invalid records produce `meta.errors` diagnostics; unsupported schemas remain unavailable. Read-only context JSON is capped at 256 KiB and rejects symlinks/out-of-tree paths.
+- A provenance registry can identify the project without a Markdown roster. Casting history validates the published history container and reports counts; registry revisions are informational, with no claimed revision comparison/pair health.
+- Workstreams come from `.squad/workstreams.json`, falling back to the documented `.squad/streams.json` spelling **only when the canonical file is absent**. No config TypeScript is executed by the extension. Active workstream, completion metrics and runtime health are never inferred from these files.
+- `lib/squad-health.mjs` runs installed `squad health --json` without a shell/package manager; `squad-health/v1` reports actual versions, checks, backend and resolved team. Timeouts are 3 s, output is capped at 256 KiB, and successes/failures are cached for 30 s with single-flight dedupe.
+- `lib/squad-state.mjs` uses capability-detected `session.rpc.mcp.listConfigured()` (passive), then permission-checked `mcp.callTool()` on an enabled, already-connected `squad_state`. `squad-state-health/v1` must resolve to the same team. Only `team.md`, `casting-registry.json`, `casting-history.json`, `workstreams.json` and `streams.json` may be read. Each call is bounded to 3 s and each text result to 256 KiB. No server activation, installation or authentication is attempted.
+- Connected bridge state is primary, including remote/orphan/two-layer backends. Local resolved files are a fallback only for local/legacy teams without a connected bridge. Remote backend unavailability and bridge errors/denials never fall through to stale local mutable state.
+- Native state refreshes every 30 s while SSE clients are active; idle/close stops polling. Canvas and HTTP Refresh force a health reread and backend refresh. Local watchers use the resolved state directory and are disabled for remote state.
+- Missing context means unavailable, not an unhealthy or inactive team. Existing Markdown activity is labeled `legacy file`, not v2 liveness evidence.
+- Provenance, workstream, roster, routing and ceremony file changes trigger a coalesced reread. Reconnecting after an idle watcher also refreshes files; this preserves live usage and agent run state.
+- The UI adds a lazy Team insight tab, search/status filters (which never change totals), visible recoverable load errors and file diagnostics. Stable keyed card placement avoids redundant DOM moves and preserves focus during live updates.
+
+Official format references are pinned to [Squad v2.0.0 provenance](https://github.com/github/squad/blob/v2.0.0/packages/squad-sdk/src/casting/agent-provenance.ts), [workstream types](https://github.com/github/squad/blob/v2.0.0/packages/squad-sdk/src/streams/types.ts), [workstream loader](https://github.com/github/squad/blob/v2.0.0/packages/squad-sdk/src/streams/resolver.ts), and [roster template](https://github.com/github/squad/blob/v2.0.0/.squad-templates/roster.md).
 
 ### 2026-09-28T16:32:03+02:00: SDK verification corrections
 

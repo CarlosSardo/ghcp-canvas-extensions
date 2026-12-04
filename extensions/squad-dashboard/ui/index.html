@@ -55,6 +55,7 @@
           <span id="usage-hint-pill" class="pill pill--hint" hidden>Usage partial</span>
           <span id="backfill-pill" class="pill pill--hint" hidden>Loading history…</span>
           <span id="session-extra-pill" class="pill pill--hint" hidden></span>
+          <span id="runtime-pill" class="pill pill--hint" hidden></span>
         </div>
 
         <dl id="summary-counts" class="summary-grid" aria-label="Agent summary">
@@ -68,6 +69,15 @@
 
       <main class="dashboard-layout">
         <section class="agents-panel" aria-labelledby="agents-heading">
+          <div id="load-error" class="recovery-notice" hidden>
+            <p id="load-error-message" role="alert"></p>
+            <button id="retry-button" class="hero-button" type="button">Retry</button>
+          </div>
+          <section id="file-diagnostics" class="recovery-notice" aria-labelledby="file-diagnostics-title" hidden>
+            <h3 id="file-diagnostics-title">Project file diagnostics</h3>
+            <ul id="file-errors" role="status" aria-live="polite" aria-atomic="true"></ul>
+            <p>Correct the project files, then use Refresh to retry.</p>
+          </section>
           <div class="section-heading">
             <div>
               <p class="eyebrow">Live roster</p>
@@ -75,6 +85,24 @@
             </div>
             <span id="generated-at" class="timestamp-label">—</span>
           </div>
+
+          <div class="agent-filters" role="search" aria-label="Filter agents">
+            <label for="agent-search">Search agents
+              <input id="agent-search" type="search" placeholder="Name, role, or task" aria-controls="agents-grid" />
+            </label>
+            <label for="agent-status">Status
+              <select id="agent-status" aria-controls="agents-grid">
+                <option value="all">All statuses</option>
+                <option value="working">Working</option>
+                <option value="waiting">Waiting</option>
+                <option value="idle">Idle</option>
+                <option value="done">Done</option>
+                <option value="failed">Failed</option>
+              </select>
+            </label>
+            <button id="clear-filters" class="hero-button" type="button" hidden>Clear filters</button>
+          </div>
+          <p id="filter-summary" class="filter-summary" role="status" aria-live="polite" aria-atomic="true"></p>
 
           <div id="empty-state" class="empty-state" hidden>
             <div class="empty-state__icon" aria-hidden="true">☄️</div>
@@ -97,6 +125,7 @@
               <button type="button" role="tab" class="segmented__tab" id="tab-prompts" aria-controls="panel-prompts" aria-selected="false" tabindex="-1" data-view="prompts">Prompts</button>
               <button type="button" role="tab" class="segmented__tab" id="tab-session" aria-controls="panel-session" aria-selected="false" tabindex="-1" data-view="session">Session</button>
               <button type="button" role="tab" class="segmented__tab" id="tab-activity" aria-controls="panel-activity" aria-selected="false" tabindex="-1" data-view="activity">Activity</button>
+              <button type="button" role="tab" class="segmented__tab" id="tab-team" aria-controls="panel-team" aria-selected="false" tabindex="-1" data-view="team">Team</button>
             </div>
           </div>
 
@@ -123,6 +152,9 @@
 
           <section id="panel-activity" class="panel-view" role="tabpanel" aria-labelledby="tab-activity" hidden>
             <ol id="activity-feed" class="activity-feed"></ol>
+          </section>
+          <section id="panel-team" class="panel-view" role="tabpanel" aria-labelledby="tab-team" hidden>
+            <div id="team-context"></div>
           </section>
         </aside>
       </main>

@@ -26,7 +26,7 @@ const MAX_AGENT_PROMPT_CHIPS = 3;
 const NANO_PER_AIU = 1e9;
 const THEME_KEY = "squad-dashboard.theme";
 const DEMO_TICK_MS = 2200;
-const TAB_ORDER = ["agents", "prompts", "session", "activity"];
+const TAB_ORDER = ["agents", "prompts", "session", "activity", "team"];
 
 const params = new URLSearchParams(window.location.search);
 const isDemo = params.get("demo") === "1";
@@ -50,10 +50,20 @@ const elements = {
   usageHint: byId("usage-hint-pill"),
   backfillPill: byId("backfill-pill"),
   sessionExtra: byId("session-extra-pill"),
+  runtimePill: byId("runtime-pill"),
   generatedAt: byId("generated-at"),
   emptyState: byId("empty-state"),
   emptyTitle: byId("empty-title"),
   emptyMessage: byId("empty-message"),
+  loadError: byId("load-error"),
+  loadErrorMessage: byId("load-error-message"),
+  fileDiagnostics: byId("file-diagnostics"),
+  fileErrors: byId("file-errors"),
+  retry: byId("retry-button"),
+  search: byId("agent-search"),
+  statusFilter: byId("agent-status"),
+  clearFilters: byId("clear-filters"),
+  filterSummary: byId("filter-summary"),
   agentsGrid: byId("agents-grid"),
   tabBar: byId("tab-bar"),
   usageAgents: byId("usage-agents"),
@@ -62,6 +72,7 @@ const elements = {
   sessionSummary: byId("session-summary"),
   sessionModels: byId("session-models"),
   activity: byId("activity-feed"),
+  team: byId("team-context"),
   announcer: byId("announcer")
 };
 
@@ -81,6 +92,10 @@ const state = {
   reconnectAttempt: 0,
   renderQueued: false,
   hiddenDirty: false,
+  hasSnapshot: false,
+  loadError: "",
+  search: "",
+  statusFilter: "all",
   activeView: "agents",
   expandedAgentId: "",
   agentNodes: new Map(),
@@ -91,6 +106,8 @@ const state = {
   activityPool: [],
   modelNodes: new Map(),
   summaryTiles: new Map(),
+  renderedTeam: undefined,
+  renderedErrors: "",
   liveCards: new Set(),
   ticker: 0,
   demoTimer: 0,
@@ -99,8 +116,9 @@ const state = {
 };
 
 init().catch((error) => {
+  state.loadError = `Dashboard failed to load: ${error.message}`;
   setConnection("error", "Load failed");
-  announce(`Dashboard failed to load: ${error.message}`);
+  announce(state.loadError);
 });
 
 async function init() {
@@ -123,6 +141,15 @@ async function init() {
 
 function bindEvents() {
   elements.refresh.addEventListener("click", onRefresh);
+  elements.retry.addEventListener("click", onRefresh);
+  elements.search.addEventListener("input", onFilterChange);
+  elements.statusFilter.addEventListener("change", onFilterChange);
+  elements.clearFilters.addEventListener("click", () => {
+    elements.search.value = "";
+    elements.statusFilter.value = "all";
+    onFilterChange();
+    elements.search.focus();
+  });
   elements.themeBtn.addEventListener("click", () => toggleTheme());
   elements.tabBar.addEventListener("click", onTabClick);
   elements.tabBar.addEventListener("keydown", onTabKeyDown);
@@ -138,9 +165,15 @@ function bindEvents() {
 
 async function onRefresh() {
   elements.refresh.disabled = true;
+  elements.retry.disabled = true;
   elements.refresh.setAttribute("aria-busy", "true");
   try {
-    if (isDemo) {
+    if (!state.hasSnapshot) {
+      const snapshot = await fetchJson(isDemo ? "/demo-snapshot.json" : "/api/snapshot");
+      applySnapshot(snapshot);
+      if (isDemo) startDemoTimer();
+      else connectEvents();
+    } else if (isDemo) {
       simulateDemoTick(true);
       announce("Demo snapshot refreshed");
     } else {
@@ -148,13 +181,29 @@ async function onRefresh() {
       applySnapshot(snapshot);
       announce("Squad snapshot refreshed");
     }
+    state.loadError = "";
+    queueRender();
   } catch (error) {
+    state.loadError = `Refresh failed: ${error.message}`;
     setConnection("error", "Refresh failed");
     addSystemActivity("error", `Refresh failed: ${error.message}`);
   } finally {
     elements.refresh.disabled = false;
+    elements.retry.disabled = false;
     elements.refresh.removeAttribute("aria-busy");
   }
+}
+
+function onFilterChange() {
+  state.search = elements.search.value.trim().toLocaleLowerCase();
+  state.statusFilter = elements.statusFilter.value;
+  queueRender();
+}
+
+function matchesAgent(agent) {
+  const status = ["running", "thinking", "spawning"].includes(agent.status) ? "working" : agent.status;
+  return (state.statusFilter === "all" || status === state.statusFilter)
+    && (!state.search || [agent.name, agent.role, agent.currentTask].some((value) => value.toLocaleLowerCase().includes(state.search)));
 }
 
 function onTabClick(event) {
@@ -315,6 +364,8 @@ function setConnection(nextState, label) {
 
 function applySnapshot(raw) {
   state.snapshot = normalizeSnapshot(raw);
+  state.hasSnapshot = true;
+  state.loadError = "";
   if (!state.snapshot.agents.some((agent) => agent.id === state.expandedAgentId)) {
     state.expandedAgentId = "";
   }
@@ -425,6 +476,9 @@ function mergeUsage(rawUsage) {
 }
 
 function mergeMeta(rawMeta) {
+  if (Array.isArray(rawMeta.errors)) {
+    state.snapshot.meta.errors = rawMeta.errors;
+  }
   if (Object.prototype.hasOwnProperty.call(rawMeta, "backfill")) {
     state.snapshot.meta.backfill = normalizeBackfill(rawMeta.backfill);
   } else {
@@ -470,17 +524,39 @@ function render() {
   state.hiddenDirty = false;
   renderHeader();
   renderAgents();
-  renderUsageAgents();
-  renderPrompts();
-  renderSession();
-  renderActivity();
+  const renderView = { agents: renderUsageAgents, prompts: renderPrompts, session: renderSession, activity: renderActivity, team: renderTeam };
+  renderView[state.activeView]();
   renderPanels();
   renderEmptyState();
+  elements.loadError.hidden = !state.loadError;
+  setText(elements.loadErrorMessage, state.loadError);
+  renderFileDiagnostics();
   syncTicker();
+}
+
+function renderFileDiagnostics() {
+  const errors = state.snapshot.meta.errors;
+  const key = JSON.stringify(errors);
+  if (state.renderedErrors === key) return;
+  state.renderedErrors = key;
+  elements.fileErrors.replaceChildren();
+  for (const error of errors) {
+    const item = make("li");
+    setText(item, typeof error === "string" ? error : JSON.stringify(error));
+    elements.fileErrors.append(item);
+  }
+  elements.fileDiagnostics.hidden = errors.length === 0;
 }
 
 function renderHeader() {
   const snapshot = state.snapshot;
+  const health = snapshot.team?.runtime?.health;
+  elements.runtimePill.hidden = isDemo || !health;
+  elements.runtimePill.classList.toggle("pill--hint", health?.state !== "ready" || health?.status !== "pass");
+  setText(elements.runtimePill, health?.state === "ready"
+    ? `Squad ${health.metadata?.cliVersion || "v2"} · ${health.metadata?.stateBackend || "backend unknown"} · ${health.status}`
+    : health?.state === "pending" ? "Loading Squad v2 context…" : "Native health unavailable");
+  elements.runtimePill.title = health?.error || "Reported by squad health --json, not inferred from activity.";
   const projectName = snapshot.projectRoot ? snapshot.projectRoot.split("/").filter(Boolean).at(-1) : "No project";
   setText(elements.title, snapshot.noSquad ? "No squad found" : projectName || "Squad");
   setText(
@@ -548,6 +624,7 @@ function renderAgents() {
   const agents = [...state.snapshot.agents].sort(compareAgents);
   const seen = new Set();
   state.liveCards.clear();
+  const roots = [];
 
   for (const agent of agents) {
     let node = state.agentNodes.get(agent.id);
@@ -556,9 +633,10 @@ function renderAgents() {
       state.agentNodes.set(agent.id, node);
     }
     updateAgentNode(node, agent);
-    elements.agentsGrid.appendChild(node.root);
+    node.root.hidden = !matchesAgent(agent);
+    roots.push(node.root);
     seen.add(agent.id);
-    if (agent.kind !== "human" && agent.status === "working") {
+    if (!node.root.hidden && agent.kind !== "human" && agent.status === "working") {
       state.liveCards.add(node);
     }
   }
@@ -569,6 +647,27 @@ function renderAgents() {
     }
     node.root.remove();
     state.agentNodes.delete(id);
+  }
+  reconcileOrder(elements.agentsGrid, roots);
+  const visible = agents.filter(matchesAgent).length;
+  setText(elements.filterSummary, `${visible} of ${agents.length} agents`);
+  elements.clearFilters.hidden = !state.search && state.statusFilter === "all";
+}
+
+function reconcileOrder(container, roots) {
+  let cursor = container.firstElementChild;
+  const focused = document.activeElement;
+  for (const root of roots) {
+    if (root === cursor) {
+      cursor = cursor.nextElementSibling;
+    } else if (root.parentElement === container && container.moveBefore) {
+      container.moveBefore(root, cursor);
+    } else {
+      container.insertBefore(root, cursor);
+    }
+  }
+  if (focused !== document.activeElement && container.contains(focused)) {
+    focused.focus({ preventScroll: true });
   }
 }
 
@@ -740,7 +839,7 @@ function updateAgentNode(node, agent) {
   setText(node.detailTask, agent.currentTask ? `Task: ${agent.currentTask}` : "Task: —");
   node.detailTask.hidden = !expanded;
 
-  replaceMetaChips(node.detailMeta, [
+  if (expanded) replaceMetaChips(node.detailMeta, [
     agent.currentTool ? `Tool ${agent.currentTool}` : "",
     agent.model ? `Model ${agent.model}` : "",
     agent.mode ? `Mode ${agent.mode}` : "",
@@ -753,7 +852,7 @@ function updateAgentNode(node, agent) {
   node.detailNote.hidden = !noteText[0];
   setText(node.detailError, noteText[1]);
   node.detailError.hidden = !noteText[1];
-  renderDetailModels(node, agent.usage.byModel);
+  if (expanded) renderDetailModels(node, agent.usage.byModel);
 }
 
 function updateHumanNode(node, agent) {
@@ -786,6 +885,7 @@ function updateHumanNode(node, agent) {
 function renderDetailModels(node, byModel) {
   const entries = Object.entries(byModel).sort((a, b) => b[1].nanoAiu - a[1].nanoAiu || visibleUsageTokens(b[1]) - visibleUsageTokens(a[1]));
   const seen = new Set();
+  const roots = [];
   for (const [name, totals] of entries) {
     let row = node.modelRows.get(name);
     if (!row) {
@@ -794,7 +894,7 @@ function renderDetailModels(node, byModel) {
     }
     setText(row.name, name);
     setText(row.value, `${formatTokenPair(totals)} · ${formatAiu(totals.nanoAiu)}`);
-    node.detailModels.appendChild(row.root);
+    roots.push(row.root);
     seen.add(name);
   }
   for (const [name, row] of node.modelRows) {
@@ -804,6 +904,7 @@ function renderDetailModels(node, byModel) {
     row.root.remove();
     node.modelRows.delete(name);
   }
+  reconcileOrder(node.detailModels, roots);
   node.detailModels.hidden = entries.length === 0;
 }
 
@@ -826,6 +927,7 @@ function renderUsageAgents() {
   );
   const sessionAiu = Math.max(1, authoritativeAiu(state.snapshot.usage));
   const seen = new Set();
+  const roots = [];
   elements.usageAgents.dataset.basisLabel = basis === "aiu" ? "Ranked by AIU" : "Ranked by tokens (incl. estimates)";
 
   rows.forEach((rowData, index) => {
@@ -841,9 +943,10 @@ function renderUsageAgents() {
     setText(node.meta, `${formatTokenPair(rowData.usage)} · ${formatAiu(rowData.usage.nanoAiu)} · ${share.percent.toFixed(1)}%`);
     node.bar.style.width = `${share.percent}%`;
     node.root.title = `${rowData.name}\n${tokenTooltip(rowData.usage)}\n${formatAiuTooltip(rowData.usage.nanoAiu, state.snapshot.usage.pricing)}\n${basis === "aiu" ? "share of AIU" : "share of tokens (incl. estimates)"}`;
-    elements.usageAgents.appendChild(node.root);
+    roots.push(node.root);
     seen.add(rowData.id);
   });
+  reconcileOrder(elements.usageAgents, roots);
 
   for (const [id, node] of state.usageNodes) {
     if (seen.has(id)) {
@@ -878,6 +981,7 @@ function renderPrompts() {
   const sessionAiu = Math.max(1, authoritativeAiu(state.snapshot.usage));
   const sessionTokens = Math.max(1, visibleUsageTokens(state.snapshot.usage.session), prompts.reduce((sum, prompt) => sum + visibleUsageTokens(prompt.totals), 0));
   const seen = new Set();
+  const roots = [];
   elements.prompts.dataset.basisLabel = basis === "aiu" ? "Ranked by AIU" : "Ranked by tokens (incl. estimates)";
 
   for (const prompt of prompts) {
@@ -894,9 +998,10 @@ function renderPrompts() {
     node.bar.style.width = `${usageShare(prompt.totals, { sessionTokens, sessionAiu, basis }).percent}%`;
     node.root.title = `${prompt.text}\n${tokenTooltip(prompt.totals)}\n${formatAiuTooltip(prompt.totals.nanoAiu, state.snapshot.usage.pricing)}`;
     replacePromptChips(node.chips, prompt.byAgent);
-    elements.prompts.appendChild(node.root);
+    roots.push(node.root);
     seen.add(prompt.id);
   }
+  reconcileOrder(elements.prompts, roots);
 
   for (const [id, node] of state.promptNodes) {
     if (seen.has(id)) {
@@ -930,14 +1035,7 @@ function replacePromptChips(container, byAgent) {
     .sort((a, b) => b[1].nanoAiu - a[1].nanoAiu || visibleUsageTokens(b[1]) - visibleUsageTokens(a[1]))
     .slice(0, MAX_AGENT_PROMPT_CHIPS)
     .map(([id]) => lookupAgentName(id));
-  while (container.firstChild) {
-    container.removeChild(container.firstChild);
-  }
-  top.forEach((label) => {
-    const chip = make("span", "chip");
-    setText(chip, label);
-    container.appendChild(chip);
-  });
+  replaceMetaChips(container, top);
 }
 
 function renderSession() {
@@ -960,7 +1058,7 @@ function renderSession() {
     }
     const tile = state.summaryTiles.get(key);
     setText(tile.value, value ?? 0);
-    elements.sessionSummary.appendChild(tile.root);
+    if (!tile.root.parentElement) elements.sessionSummary.appendChild(tile.root);
   }
 
   elements.sessionPartial.hidden = !usage.meta.partial;
@@ -980,6 +1078,7 @@ function renderModelRows(byModel) {
   const entries = Object.entries(byModel).sort((a, b) => b[1].nanoAiu - a[1].nanoAiu || visibleUsageTokens(b[1]) - visibleUsageTokens(a[1]));
   const maxAiu = Math.max(1, ...entries.map(([, totals]) => totals.nanoAiu));
   const seen = new Set();
+  const roots = [];
 
   for (const [model, totals] of entries) {
     let node = state.modelNodes.get(model);
@@ -991,9 +1090,10 @@ function renderModelRows(byModel) {
     setText(node.value, `${formatTokenPair(totals)} · ${formatAiu(totals.nanoAiu)}`);
     node.bar.style.width = `${percent(totals.nanoAiu, maxAiu)}%`;
     node.root.title = `${model}\n${tokenTooltip(totals)}\n${formatAiuTooltip(totals.nanoAiu, state.snapshot.usage.pricing)}`;
-    elements.sessionModels.appendChild(node.root);
+    roots.push(node.root);
     seen.add(model);
   }
+  reconcileOrder(elements.sessionModels, roots);
 
   for (const [model, node] of state.modelNodes) {
     if (seen.has(model)) {
@@ -1022,6 +1122,7 @@ function renderActivity() {
     .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
     .slice(0, MAX_FEED);
   const seen = new Set();
+  const roots = [];
 
   for (const item of items) {
     let node = state.activityNodes.get(item.id);
@@ -1032,7 +1133,7 @@ function renderActivity() {
     node.root.dataset.level = item.level;
     setText(node.time, relativeTime(item.timestamp));
     node.time.dateTime = item.timestamp;
-    setText(node.source, item.source);
+    setText(node.source, item.source === "file" ? "legacy file" : item.source);
     setText(node.text, item.text);
     if (item.agentId) {
       node.agent.hidden = false;
@@ -1043,9 +1144,10 @@ function renderActivity() {
       node.agent.dataset.agentTarget = "";
       setText(node.agent, "");
     }
-    elements.activity.appendChild(node.root);
+    roots.push(node.root);
     seen.add(item.id);
   }
+  reconcileOrder(elements.activity, roots);
 
   for (const [id, node] of state.activityNodes) {
     if (seen.has(id)) {
@@ -1071,17 +1173,130 @@ function createActivityRow() {
   return { root, time, source, agent, text };
 }
 
+function renderTeam() {
+  const team = state.snapshot.team;
+  if (state.renderedTeam === team) return;
+  state.renderedTeam = team;
+  elements.team.replaceChildren();
+  const members = Array.isArray(team?.provenance?.agents) ? team.provenance.agents : [];
+  const workstreams = Array.isArray(team?.workstreams) ? team.workstreams : [];
+  const note = make("p", "filter-summary");
+  setText(note, "Runtime activity comes from this session. Missing historical Markdown logs do not mean the team is inactive or stale. Project membership is not live runtime status.");
+  elements.team.append(note);
+  const health = team?.runtime?.health;
+  const bridge = team?.runtime?.bridge;
+  if (health || bridge) {
+    const heading = make("h3");
+    setText(heading, "Native runtime");
+    const summary = make("p", health?.state === "ready" ? "" : "partial-hint");
+    setText(summary, health?.state === "ready"
+      ? `CLI: ${health.metadata?.cliVersion || "not reported"} · SDK: ${health.metadata?.sdkVersion || "not reported"} · Health: ${health.status} · Backend: ${health.metadata?.stateBackend || "not reported"}`
+      : `Native health: ${health?.state || "unavailable"}. ${health?.error || "Waiting for squad health --json."}`);
+    const resolved = make("p", "filter-summary");
+    setText(resolved, `Resolved team: ${health?.metadata?.resolvedTeamRoot || health?.metadata?.resolvedTeamDir || bridge?.metadata?.resolvedTeamRoot || "not reported"}`);
+    const source = make("p", "filter-summary");
+    setText(source, `State bridge: ${bridge?.state || "unavailable"}${bridge?.metadata ? ` · ${bridge.metadata.bridgeVersion || "version not reported"} · ${bridge.metadata.stateBackend || "backend not reported"}` : ""}${bridge?.error ? ` · ${bridge.error}` : ""}. Roster source: ${team.rosterSource || "not available"}.`);
+    elements.team.append(heading, summary, resolved, source);
+    if (health?.state === "ready" && Array.isArray(health.checks)) {
+      const checks = make("ul", "team-list");
+      for (const check of health.checks) {
+        const row = make("li");
+        setText(row, `${check.id}: ${check.status} · ${check.message}`);
+        checks.append(row);
+      }
+      elements.team.append(checks);
+    }
+  }
+  if (team?.castingHistory) {
+    const history = make("p", "filter-summary");
+    setText(history, `Casting history: ${team.castingHistory.state}${team.castingHistory.state === "available"
+      ? ` · ${team.castingHistory.universeEntries} universe entries · ${team.castingHistory.assignmentSnapshots} assignment snapshots` : ""}`);
+    elements.team.append(history);
+  }
+  if (team?.provenance?.pairState) {
+    const pair = make("p");
+    setText(pair, `Provenance pair: ${team.provenance.pairState}`);
+    elements.team.append(pair);
+  }
+  if (team?.provenance?.diagnostic) {
+    const diagnostic = make("p", "partial-hint");
+    setText(diagnostic, team.provenance.diagnostic);
+    elements.team.append(diagnostic);
+  }
+  if (!members.length && !workstreams.length && !team?.defaultWorkflow) {
+    const empty = make("p", "partial-hint");
+    setText(empty, health?.state === "ready"
+      ? "No provenance agents or workstreams are configured. Runtime health above comes directly from Squad v2."
+      : "No supported Squad v2 team context is available. Membership and workstreams are shown only when provided by the project files.");
+    elements.team.append(empty);
+    return;
+  }
+  if (team.defaultWorkflow) {
+    const workflow = make("p");
+    setText(workflow, `Default workflow: ${team.defaultWorkflow}`);
+    elements.team.append(workflow);
+  }
+  const addSection = (title, items, describe) => {
+    const heading = make("h3");
+    setText(heading, title);
+    const list = make("ul", "team-list");
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      const row = make("li");
+      const name = make("strong");
+      const details = make("p");
+      const [label, text] = describe(item);
+      setText(name, label);
+      setText(details, text);
+      row.append(name, details);
+      list.append(row);
+    }
+    elements.team.append(heading, list);
+  };
+  addSection("Membership", members, (member) => [
+    member.displayName || member.persistentName || member.id || "Unnamed member",
+    [
+      member.role && `Role: ${member.role}`,
+      member.universe && `Universe: ${member.universe}`,
+      `Membership: ${member.status || "not provided"}`,
+      member.persistentName && `Persistent name: ${member.persistentName}`,
+      member.updatedAt && `Updated: ${member.updatedAt}`
+    ].filter(Boolean).join(" · ")
+  ]);
+  addSection("Workstreams", workstreams, (stream) => [
+    stream.name || "Unnamed workstream",
+    [
+      stream.description,
+      `Label filter: ${stream.labelFilter || "not provided"}`,
+      `Folder scope: ${Array.isArray(stream.folderScope) && stream.folderScope.length ? stream.folderScope.join(", ") : "not provided"}`,
+      stream.workflow && `Workflow: ${stream.workflow}`
+    ].filter(Boolean).join(" · ")
+  ]);
+}
+
 function renderPanels() {
   TAB_ORDER.forEach((view) => {
     const active = state.activeView === view;
     const tab = byId(`tab-${view}`);
     tab?.setAttribute("aria-selected", String(active));
     tab?.setAttribute("tabindex", active ? "0" : "-1");
-    panelNodes[view].hidden = !active;
+    if (panelNodes[view].hidden !== !active) panelNodes[view].hidden = !active;
   });
 }
 
 function renderEmptyState() {
+  if ((state.search || state.statusFilter !== "all") && !state.snapshot.agents.some(matchesAgent)) {
+    elements.emptyState.hidden = false;
+    setText(elements.emptyTitle, "No matching agents");
+    setText(elements.emptyMessage, "Try another name, role, or task, or clear filters to see all agents.");
+    return;
+  }
+  if (!state.hasSnapshot) {
+    elements.emptyState.hidden = false;
+    setText(elements.emptyTitle, state.loadError ? "Dashboard unavailable" : "Loading squad…");
+    setText(elements.emptyMessage, state.loadError ? "Retry loading the snapshot using Retry or Refresh." : "Waiting for the first snapshot.");
+    return;
+  }
   if (state.snapshot.noSquad) {
     elements.emptyState.hidden = false;
     setText(elements.emptyTitle, "No .squad/ found");
@@ -1120,7 +1335,10 @@ function highlightAgent(id) {
     return;
   }
   state.expandedAgentId = id;
-  queueRender();
+  elements.search.value = "";
+  elements.statusFilter.value = "all";
+  onFilterChange();
+  renderAgents();
   node.root.scrollIntoView({ block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
   node.root.focus({ preventScroll: true });
 }
@@ -1357,6 +1575,7 @@ function createEmptySnapshot() {
     generatedAt: new Date().toISOString(),
     projectRoot: null,
     noSquad: false,
+    team: null,
     coordinator: { status: "idle", currentTask: "", model: "", lastActivityAt: "", usage: normalizeTotals({}) },
     agents: [],
     activity: [],
@@ -1374,6 +1593,7 @@ function normalizeSnapshot(raw) {
     generatedAt: safe.generatedAt || empty.generatedAt,
     projectRoot: safe.projectRoot || null,
     noSquad: Boolean(safe.noSquad),
+    team: safe.team && typeof safe.team === "object" ? safe.team : null,
     coordinator: normalizeCoordinator(safe.coordinator, empty.coordinator),
     agents: Array.isArray(safe.agents) ? safe.agents.map((agent, index) => normalizeAgent(agent, index)) : [],
     activity: Array.isArray(safe.activity) ? safe.activity.map(normalizeActivity).slice(0, MAX_FEED) : [],
@@ -1855,14 +2075,15 @@ function detailStat(label) {
 }
 
 function replaceMetaChips(container, labels) {
-  while (container.firstChild) {
-    container.removeChild(container.firstChild);
-  }
-  labels.forEach((label) => {
-    const chip = make("span", "chip");
+  labels.forEach((label, index) => {
+    let chip = container.children[index];
+    if (!chip) {
+      chip = make("span", "chip");
+      container.appendChild(chip);
+    }
     setText(chip, label);
-    container.appendChild(chip);
   });
+  while (container.children.length > labels.length) container.lastElementChild.remove();
   container.hidden = labels.length === 0;
 }
 

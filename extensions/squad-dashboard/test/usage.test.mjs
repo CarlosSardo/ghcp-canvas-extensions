@@ -78,6 +78,7 @@ function zeroUsage() {
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
     totalTokens: 0,
+    estimatedTokens: 0,
     nanoAiu: 0,
     requests: 0,
   };
