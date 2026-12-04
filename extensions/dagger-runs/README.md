@@ -1,31 +1,53 @@
 # Dagger Runs
 
-A self-contained GitHub Copilot canvas for local Dagger CI/CD runs: live nested
-spans and waterfall timing, cached operations, ANSI stdout/stderr, root-cause
-failures, persistent history, and duration comparison. No Dagger login, Cloud
-account, telemetry collector, frontend framework, or runtime dependency install
-is needed. The Copilot runtime supplies `@github/copilot-sdk`.
+A self-contained GitHub Copilot canvas for local Dagger CI/CD runs. No Dagger
+login, Cloud account, telemetry collector, frontend framework, or runtime
+dependency install is needed. The Copilot runtime supplies `@github/copilot-sdk`.
+
+- **Live progress while a run is in flight:** completed · running · pending ·
+  spans observed counts, up to three active operations, and last-telemetry
+  freshness, driven by real unfinished OTLP span snapshots.
+- **Run dates:** every history entry and the inspector show **Started** and
+  **Finished** as local `dd/MM/yyyy HH:mm:ss` (no timezone label); unfinished
+  runs show **In progress**.
+- Nested spans with waterfall timing, cached vs executed operations, ANSI
+  stdout/stderr, and automatic focus on root-cause failures.
+- Launch `dagger` commands from the canvas, or attach an **external terminal**
+  (for example a CI wrapper script) to a run-specific loopback receiver.
+- Persistent per-user history and duration comparison between runs.
 
 ## Canvas screenshots
 
-These screenshots were captured from the actual running canvas after executing
-the sample Go module with Dagger **v1.0.0-beta.21**, exporting live OTLP
-HTTP/protobuf. They are not mockups or recorded-trace replays. The sample ran in
-`/tmp/dagger-runs-demo`; images are cropped to the run inspector to exclude
-unrelated history and personal launcher paths.
+These screenshots were captured on 2026-12-04 from the installed canvas
+renderer, using real runs of the pinned Dagger **v1.0.0-beta.31** CLI against an
+explicitly selected existing beta.31 engine, exported to the canvas's external
+receiver as live OTLP HTTP/protobuf. They are not mockups or recorded-trace
+replays. The sample ran in `/tmp/dagger-runs-demo` with an isolated, temporary
+history, so no unrelated runs or personal paths appear. Dates are rendered in
+the capturing browser's local clock.
 
-![Successful Dagger sample test: 90 spans, 24 cached operations, zero failures, and a selected cached span in the nested waterfall](screenshots/cached-run.png)
+![Running Dagger beta.31 query: Started date with Finished "In progress", progress summary 27 completed, 9 running, 0 pending, 36 spans observed, active exec.run and resume withExec operations, and last telemetry time](screenshots/live-run.png)
 
-**Successful cached run.** Running `dagger call test` a second time exposes cache
-reuse alongside executed work: 24 of 90 spans are cached (27%), with no failures.
+**Live progress.** Mid-run, the header shows the run's **Started** date and
+**Finished: In progress**, plus 27 completed · 9 running · 0 pending · 36 spans
+observed, the active operations (`exec.run`, `resume withExec`), and when the
+last telemetry arrived. The query is a bounded two-stage sample (`sleep` steps)
+so the in-flight state is observable; counts describe the graph observed so
+far, not a completion percentage.
+
+![Successful cached Dagger beta.31 run: Started and Finished dates, 27 completed spans, 5 of 27 cached (19%), zero failures, and the nested waterfall](screenshots/cached-run.png)
+
+**Successful cached run.** Running `examples/pipeline.graphql` `Build` a second
+time shows its **Started**/**Finished** dates, a final progress summary, and
+cache reuse alongside executed work: 5 of 27 spans cached (19%), no failures.
 Select any span to inspect its timing, attributes, and available output.
 
-![Intentional Dagger sample failure: nested execution waterfall focused on Container.withExec with running deliberate failure and FAIL expected 42 got 41 logs](screenshots/failed-run.png)
+![Intentional Dagger beta.31 failure: Started and Finished dates, 7 failed spans with 1 root cause, waterfall focused on Container.withExec, and FAIL expected 42 got 41 logs](screenshots/failed-run.png)
 
-**Root-cause failure.** `dagger call fail` intentionally exits nonzero. The
+**Root-cause failure.** The `Fail` query intentionally exits nonzero. The
 inspector follows `error_origin` links to `Container.withExec`, distinguishes
-one root cause from propagated failures, and shows its stdout and ANSI-colored
-stderr inline.
+one root cause from propagated failures (7 failed spans · 1 root cause), and
+shows its stdout and ANSI-colored stderr inline.
 
 ## Install locally and open
 
@@ -118,7 +140,7 @@ and `dagger query`; the beta's recommended commands are `dagger api call` and
 queries and `--progress plain`; progress output is **not parsed**, so changed
 TUI/plain formats cannot corrupt the span tree.
 
-Both versions support:
+All three verified versions support:
 
 - HTTP/**protobuf**, not HTTP/JSON export from the Dagger CLI. The receiver also
   accepts OTLP JSON for portable replay. gRPC is not implemented here.
@@ -146,7 +168,7 @@ The authoritative exporter behavior is in the pinned
 and [beta source](https://github.com/dagger/otel-go/blob/132b1dd82eb2/init.go);
 attribute contracts are in the corresponding `attrs.go` and Dagger's
 [`engine/telemetryattrs/attrs.go`](https://github.com/dagger/dagger/blob/v1.0.0-beta.21/engine/telemetryattrs/attrs.go).
-OTLP worked with both versions, so there is deliberately **no lossy
+OTLP worked with every verified version, so there is deliberately **no lossy
 plain-progress parser/fallback**.
 
 ## Use the sample
@@ -394,9 +416,12 @@ adding it to runtime dependencies:
 ```sh
 # Point to an installed Playwright module with its Chromium browser available.
 PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs \
-DAGGER_RUNS_SCREENSHOT="$PWD/screenshots/failed-run.png" \
+DAGGER_RUNS_SCREENSHOT=/tmp/dagger-runs-browser-check.png \
 node test/browser.mjs
 ```
+
+`DAGGER_RUNS_SCREENSHOT` captures the replayed-fixture page for inspection; do
+not write it over `screenshots/`, which holds the live beta.31 captures above.
 
 This verifies actual DOM row virtualization for 2,500 spans, keyboard
 navigation, ANSI color safety, root-cause auto-focus, history comparison and
