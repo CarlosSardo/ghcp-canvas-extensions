@@ -4,9 +4,73 @@ import { readFile, stat, rename } from "node:fs/promises";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { request } from "node:http";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { RunManager, parseCommand, exporterEnv } from "../lib/manager.mjs";
 import { createPanel, dispatcher, validate, inputSchema, actionDefinitions } from "../lib/extension-core.mjs";
-import { managerFor, span, traces, logs, traceId } from "./helpers.mjs";
+import { managerFor, span, traces, logs, traceId, until } from "./helpers.mjs";
+
+test("external snippets isolate exporter settings without executing display labels", async (t) => {
+  const manager = await managerFor(t), dispatch = dispatcher(manager);
+  const command = "scripts/ci.sh world; $(never-run)";
+  const external = await dispatch("prepare_external", { cwd: process.cwd(), command });
+  assert.equal(manager.get(external.runId).command, command);
+  assert.ok(!external.snippet.includes(command));
+  const snippet = external.snippet.replace(
+    "# Run your trusted command here (for example: scripts/ci.sh world).",
+    `node -e 'console.log(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith("OTEL_EXPORTER_")))))'`);
+  const { stdout } = await promisify(execFile)("/bin/sh", ["-c", `${snippet}\nprintf '\\n%s' "$OTEL_EXPORTER_OTLP_HEADERS"`], {
+    env: { ...process.env, OTEL_EXPORTER_OTLP_HEADERS: "auth=do-not-forward",
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: "auth=trace-secret", OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "http://unwanted.invalid" },
+  });
+  const [json, inherited] = stdout.trim().split("\n\n");
+  const exported = JSON.parse(json);
+  assert.equal(exported.OTEL_EXPORTER_OTLP_HEADERS, undefined);
+  assert.equal(exported.OTEL_EXPORTER_OTLP_TRACES_HEADERS, undefined);
+  assert.equal(exported.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, undefined);
+  assert.equal(exported.OTEL_EXPORTER_OTLP_TRACES_LIVE, "1");
+  assert.equal(exported.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, `${external.endpoint}/v1/traces`);
+  assert.equal(inherited, "auth=do-not-forward");
+  await assert.rejects(dispatch("start_run", { cwd: process.cwd(), command: "scripts/ci.sh world" }), /Only commands/);
+});
+
+test("live snapshots and logs reach the panel over SSE before external completion", async (t) => {
+  const m = await managerFor(t), { runId, endpoint } = await m.external({ cwd: process.cwd() });
+  const panel = await createPanel(m, { runId });
+  t.after(() => panel.close());
+  const response = await fetch(new URL("events", panel.url)), reader = response.body.getReader();
+  await reader.read();
+  const post = (signal, value) => fetch(`${endpoint}/v1/${signal}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value),
+  });
+  try {
+    assert.equal((await post("traces", traces(span("1", { endTimeUnixNano: "0" })))).status, 200);
+    assert.match(Buffer.from((await reader.read()).value).toString(), /changed/);
+    const state = await (await fetch(new URL("state", panel.url))).json();
+    assert.equal(state.run.status, "running");
+    assert.equal(state.run.endedAt, null);
+    assert.equal(state.run.summary.running, 1);
+    assert.equal(state.run.summary.completed, 0);
+    assert.ok(state.run.lastTelemetryAt >= state.run.startedAt);
+    assert.equal((await post("logs", logs({ traceId, spanId: "1".padStart(16, "0"), body: { stringValue: "still working\n" } }))).status, 200);
+    assert.equal(m.logs(runId, "1".padStart(16, "0")).entries[0].text, "still working\n");
+    await post("traces", traces(span("1"), span("2", { endTimeUnixNano: "-6795364578871345152" })));
+    assert.equal(m.get(runId).summary.running, 1);
+    assert.equal(m.get(runId).summary.completed, 1);
+    await post("traces", traces(span("2")));
+    await post("traces", traces(span("1", { endTimeUnixNano: "0" })));
+    assert.equal(m.get(runId).summary.running, 0);
+    assert.equal(m.get(runId).summary.completed, 2);
+    assert.equal(m.get(runId).status, "running", "All observed spans ending must not finish parallel external suites");
+    await m.persist();
+    const other = new RunManager({ directory: m.directory });
+    await other.init();
+    try {
+      await until(() => other.get(runId).summary.completed === 2);
+      assert.equal(other.get(runId).status, "running");
+    } finally { await other.close(); }
+  } finally { await reader.cancel(); }
+});
 
 test("command tokenization permits quoted literal args but never shells, paths, or expansions", () => {
   assert.deepEqual(parseCommand('dagger api query --doc "/tmp/my query.graphql" Fail'), ["api", "query", "--doc", "/tmp/my query.graphql", "Fail"]);

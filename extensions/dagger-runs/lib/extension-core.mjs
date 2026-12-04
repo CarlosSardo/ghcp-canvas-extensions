@@ -13,7 +13,7 @@ export const actionDefinitions = [
   ["list_runs", "List newest run summaries from persistent user history; limit defaults to 20.", object({ limit: { type: "integer", minimum: 1, maximum: 100 } })],
   ["get_span_logs", "Read redacted stdout/stderr entries and truncation flag for a span; use composite id or process.", object({ runId: str, spanId: str }, ["runId", "spanId"])],
   ["get_failures", "Read failed spans with redacted logs, run errors, and process output.", object({ runId: str }, ["runId"])],
-  ["prepare_external", "Create an external-run receiver and shell export snippet; no Dagger process is launched.", object({ cwd: str }, ["cwd"])],
+  ["prepare_external", "Create an external-run receiver and scoped shell snippet; command is a display label only and is never executed.", object({ cwd: str, command: str }, ["cwd"])],
   ["finish_external", "Finish an external run after its terminal command exits; pass failed=true on failure.", object({ runId: str, failed: { type: "boolean" } }, ["runId"])],
 ].map(([name, description, inputSchema]) => ({ name, description, inputSchema }));
 
@@ -69,11 +69,11 @@ export async function createPanel(manager, input = {}) {
     }, 200);
   };
   manager.listeners.add(notify);
-  const assets = new Map(await Promise.all(["index.html", "app.js", "styles.css"].map(async (name) =>
+  const assets = new Map(await Promise.all(["index.html", "app.js", "dates.mjs", "styles.css"].map(async (name) =>
     [name, await fs.readFile(new URL(`../ui/${name}`, import.meta.url))])));
   entry = await listen(async (req, res) => {
     const url = new URL(req.url, entry.origin);
-    const staticAsset = req.method === "GET" && ["/", "/app.js", "/styles.css"].some((route) => url.pathname === `${base}${route}`);
+    const staticAsset = req.method === "GET" && ["/", "/app.js", "/dates.mjs", "/styles.css"].some((route) => url.pathname === `${base}${route}`);
     // The host's cross-site iframe navigation may load static assets, never data/actions.
     guard(req, entry.origin, staticAsset);
     res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'");
@@ -100,7 +100,7 @@ export async function createPanel(manager, input = {}) {
     } else if (req.method === "GET") {
       const name = route === "/" ? "index.html" : route.slice(1);
       if (!assets.has(name)) return json(res, { error: "Not found" }, 404);
-      res.writeHead(200, { "Content-Type": name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" : "text/html" });
+      res.writeHead(200, { "Content-Type": /\.m?js$/.test(name) ? "text/javascript" : name.endsWith(".css") ? "text/css" : "text/html" });
       res.end(assets.get(name));
     } else json(res, { error: "Not found" }, 404);
   });

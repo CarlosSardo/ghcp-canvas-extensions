@@ -206,6 +206,7 @@ export class RunManager {
       try {
         const payload = decodeOTLP(await body(req), signal, req.headers["content-type"]);
         ingest(run, payload, signal, this.redact);
+        run.lastTelemetryAt = Date.now();
         this.notify(run);
         const protobuf = req.headers["content-type"]?.includes("application/x-protobuf");
         res.writeHead(200, { "Content-Type": protobuf ? "application/x-protobuf" : "application/json" });
@@ -294,13 +295,19 @@ export class RunManager {
     }));
     return { runId: run.id, version };
   }
-  async external({ cwd }) {
-    const run = await this.create(cwd, "External terminal export", "external");
+  async external({ cwd, command }) {
+    const run = await this.create(cwd, command || "External terminal export", "external");
     run.external = true;
     const endpoint = this.active.get(run.id).receiver.endpoint;
     const env = exporterEnv(endpoint, {});
-    const snippet = Object.entries(env).map(([k, v]) => `export ${k}='${v}'`).join("\n");
-    return { runId: run.id, endpoint, snippet, note: "Run dagger in this terminal, then use Finish external run. Endpoint expires on finish/reload." };
+    const snippet = ["(",
+      "  # Export only to this receiver; discard inherited exporter headers/endpoints.",
+      "  for name in $(env | sed -n 's/^\\(OTEL_EXPORTER_[A-Za-z0-9_]*\\)=.*/\\1/p'); do unset \"$name\"; done",
+      ...Object.entries(env).map(([k, v]) => `  export ${k}='${v}'`),
+      "  # Run your trusted command here (for example: scripts/ci.sh world).",
+      "  # Paste the complete block after replacing the comment above with your command.",
+      ")"].join("\n");
+    return { runId: run.id, endpoint, snippet, note: "Replace the command comment and run the complete block in your project terminal. Existing processes cannot attach retroactively. Finish manually with the terminal exit result; endpoints expire on finish/reload." };
   }
   async finish(id, status) {
     const run = this.require(id), active = this.active.get(id);

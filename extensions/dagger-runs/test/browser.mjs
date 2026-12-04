@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { RunManager } from "../lib/manager.mjs";
 import { createPanel } from "../lib/extension-core.mjs";
-import { traces, span } from "./helpers.mjs";
+import { traces, span, logs, traceId } from "./helpers.mjs";
 
 // Optional developer-only dependency; no browser code is loaded by the extension.
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
@@ -30,16 +30,21 @@ try {
     raw.startedAt = Math.min(...spans.map((s) => s.start));
     await manager.finish(runId, capture.operation === "Fail" ? "failed" : "succeeded");
     raw.endedAt = Math.max(...spans.map((s) => s.end ?? s.start));
+    delete raw.lastTelemetryAt;
     manager.notify(raw);
   }
   const failed = manager.list().find((r) => r.status === "failed");
   panel = await createPanel(manager, { runId: failed.id, cwd: "/workspace/sample-pipeline" });
   browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage({ viewport: { width: 1400, height: 1100 }, colorScheme: "dark" });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 1100 }, colorScheme: "dark", timezoneId: "America/Los_Angeles" });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(panel.url);
   await page.waitForFunction(() => document.getElementById("logs").textContent.includes("expected 42, got 41"));
+  assert.match(await page.locator(".history-item.active time").textContent(), /\d{2} \w{3} \d{4}, .*America\/Los_Angeles/);
+  assert.match(await page.locator("#run-dates").textContent(), /Started.*Finished/);
+  assert.equal(await page.locator("#run-dates time").count(), 2);
+  assert.equal(await page.locator("#telemetry-status").textContent(), "Telemetry received; last update time was not recorded.");
   assert.ok((await page.locator(".tree-row.selected .operation").textContent()).includes("withExec"), "Auto-focus must select the error_origin operation with logs");
   assert.ok(await page.locator("#logs .ansi-red").count(), "ANSI stderr must render with a safe color span");
   await page.locator("#tree").focus();
@@ -76,8 +81,53 @@ try {
   assert.ok((await page.locator("#run-name").textContent()).includes("Fail"));
   panel.updateInput({ runId: large.runId });
   await page.waitForFunction(() => document.querySelector(".metric strong")?.textContent === "2500");
+  const live = await manager.external({ cwd: process.cwd(), command: "External live receiver verification" });
+  const raw = manager.require(live.runId);
+  raw.cwd = "/workspace/sample-pipeline";
+  raw.startedAt = Date.parse("2026-12-04T00:30:45Z");
+  manager.notify(raw);
+  panel.updateInput({ runId: live.runId });
+  await page.waitForFunction(() => document.getElementById("run-name").textContent === "External live receiver verification");
+  assert.equal(await page.locator("#run-dates dd").nth(1).textContent(), "In progress");
+  assert.match(await page.locator(".history-item.active time").textContent(), /03 Dec 2026, 16:30:45 GMT-08:00/);
+  assert.match(await page.locator("#progress-activity").textContent(), /Waiting for telemetry/);
+  const tokyo = await browser.newPage({ timezoneId: "Asia/Tokyo" });
+  await tokyo.goto(panel.url);
+  await tokyo.waitForFunction(() => document.getElementById("run-dates").textContent.includes("04 Dec 2026, 09:30:45 GMT+09:00"));
+  await tokyo.close();
+  raw.startedAt = Date.now();
+  manager.notify(raw);
+  await page.locator("#compare").selectOption("");
+  const post = async (signal, payload) => {
+    const response = await fetch(`${live.endpoint}/v1/${signal}`, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    assert.equal(response.status, 200);
+  };
+  const start = BigInt(Date.now()) * 1_000_000n;
+  const liveSpan = span("a", { name: "Streaming build operation", startTimeUnixNano: String(start), endTimeUnixNano: "0" });
+  await post("traces", traces(liveSpan));
+  await page.waitForFunction(() => document.getElementById("progress-counts").textContent.includes("0 completed · 1 running"));
+  await page.getByRole("treeitem", { name: /Streaming build operation/ }).click();
+  await post("logs", logs({ traceId, spanId: liveSpan.spanId, body: { stringValue: "Live output before completion\n" } }));
+  await page.waitForFunction(() => document.getElementById("logs").textContent.includes("Live output before completion"));
+  assert.match(await page.locator("#telemetry-status").textContent(), /Last telemetry:/);
+  const before = await page.locator(".tree-row .timing > span").textContent();
+  await page.waitForFunction((previous) => document.querySelector(".tree-row .timing > span")?.textContent !== previous, before);
+  if (process.env.DAGGER_RUNS_SCREENSHOT) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: process.env.DAGGER_RUNS_SCREENSHOT.replace(/\.png$/, "-live.png"), fullPage: true });
+  }
+  await post("traces", traces({ ...liveSpan, endTimeUnixNano: String(start + 1_000_000_000n) }));
+  await page.waitForFunction(() => document.getElementById("progress-counts").textContent.includes("1 completed · 0 running"));
+  assert.equal(await page.locator("#run-status").textContent(), "running", "An external receiver stays open for parallel suites");
+  await page.locator("#finish-failed").click();
+  await page.waitForFunction(() => document.getElementById("run-status").textContent === "failed");
+  assert.notEqual(await page.locator("#run-dates dd").nth(1).textContent(), "In progress");
+  raw.endedAt = null;
+  manager.notify(raw);
+  await page.waitForFunction(() => [...document.querySelectorAll("#run-dates dd")][1]?.textContent === "Not recorded");
   assert.deepEqual(errors, []);
-  process.stdout.write("Browser verification passed: root-cause auto-focus, ANSI logs, keyboard navigation, light/dark, comparison, and 2,500-span virtualization.\n");
+  process.stdout.write("Browser verification passed: timezone/day boundaries, absent end time, SSE live progress/status/logs, manual external failure, root-cause auto-focus, ANSI logs, keyboard navigation, light/dark, comparison, and 2,500-span virtualization.\n");
 } finally {
   if (browser) await browser.close();
   if (panel) await panel.close();

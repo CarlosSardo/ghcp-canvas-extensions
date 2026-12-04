@@ -35,14 +35,14 @@ label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); fo
 input { width: 230px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-family: var(--font-mono, monospace); font-size: 12px; }
 .command { flex: 1; min-width: 220px; }
 .command input { width: 100%; }
-.layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: calc(100vh - 220px); }
+.layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); min-height: calc(100vh - 220px); }
 aside { background: var(--surface); border-right: 1px solid var(--border); padding: 18px 12px; }
 .section-title { display: flex; justify-content: space-between; align-items: center; font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: 1px; margin-bottom: 14px; }
 .section-title span { font-size: 9px; font-weight: 400; }
 .history-item { width: 100%; text-align: left; background: transparent; color: var(--fg); padding: 12px 10px; margin-bottom: 6px; border: 1px solid transparent; font-weight: 400; }
 .history-item.active { background: var(--bg); border-color: var(--border); box-shadow: inset 3px 0 var(--accent); }
 .history-name { overflow: hidden; text-overflow: ellipsis; font: 11px var(--font-mono, monospace); display: block; margin: 6px 0; }
-.history-meta { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); }
+.history-meta { display: flex; flex-direction: column; white-space: normal; gap: 3px; font-size: 10px; color: var(--muted); }
 .badge { font: 10px var(--font-mono, monospace); color: var(--green); text-transform: uppercase; }
 .badge.failed, .badge.cancelled, .badge.interrupted { color: var(--red); }
 .badge.running, .badge.pending { color: var(--accent); }
@@ -52,6 +52,11 @@ main { min-width: 0; padding: 22px 24px; }
 .run-heading h2 { font: 15px var(--font-mono, monospace); margin: 8px 0; overflow-wrap: anywhere; }
 .run-heading p { font-size: 11px; color: var(--muted); margin: 0; }
 .run-controls { flex-wrap: wrap; justify-content: end; font-size: 11px; }
+#run-dates { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 11px; color: var(--muted); margin: 12px 0; }
+#run-dates dd { margin: 0; overflow-wrap: anywhere; }
+#progress { border-left: 3px solid var(--accent); background: var(--surface); padding: 10px 12px; font-size: 11px; }
+#progress p { margin: 4px 0; overflow-wrap: anywhere; }
+#telemetry-status { color: var(--muted); font-size: 10px; }
 #metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 22px 0; border: 1px solid var(--border); border-radius: 8px; }
 .metric { padding: 14px 16px; border-right: 1px solid var(--border); }
 .metric:last-child { border: 0; }

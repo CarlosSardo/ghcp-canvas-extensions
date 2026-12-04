@@ -34,6 +34,8 @@ test("out of order spans reparent; missing parents remain visible; cached/pendin
   assert.equal(result.tree.roots.length, 3);
   assert.equal(result.tree.nodes.find((s) => s.spanId.endsWith("1")).children.length, 1);
   assert.equal(result.summary.cached, 1); assert.equal(result.summary.failed, 1);
+  assert.equal(result.summary.running, 0); assert.equal(result.summary.pending, 1);
+  assert.equal(result.summary.completed, 3);
   assert.equal(result.tree.nodes.find((s) => s.spanId.endsWith("3")).status, "pending");
 });
 test("live negative end timestamps and final updates, stale updates cannot revert completion", () => {

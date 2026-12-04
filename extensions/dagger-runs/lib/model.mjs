@@ -159,9 +159,12 @@ export function snapshot(run, now = Date.now()) {
   const failed = nodes.filter((s) => s.status === "failed").length;
   const recovered = nodes.filter((s) => s.recovered).length;
   const executed = nodes.filter((s) => s.status === "succeeded" || s.status === "failed").length;
+  const running = nodes.filter((s) => s.status === "running").length;
+  const pending = nodes.filter((s) => s.status === "pending").length;
+  const completed = nodes.filter((s) => ["succeeded", "cached", "failed", "cancelled", "interrupted"].includes(s.status)).length;
   const { spans: _spans, logs: _logs, ...meta } = run;
   return { ...meta, durationMs: Math.max(0, end - run.startedAt), tree: { roots, nodes },
-    summary: { total: nodes.length, cached, executed, failed, recovered, rootCauses: nodes.filter((s) => s.rootCause).length,
+    summary: { total: nodes.length, cached, executed, failed, recovered, running, pending, completed, rootCauses: nodes.filter((s) => s.rootCause).length,
       executedPercentage: nodes.length ? Math.round(executed / nodes.length * 100) : 0,
       cachedPercentage: nodes.length ? Math.round(cached / nodes.length * 100) : 0,
       slowest: [...nodes].sort((a, b) => b.durationMs - a.durationMs).slice(0, 5)
