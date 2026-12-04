@@ -19,7 +19,7 @@
 | Security | Security Engineer | .squad/agents/security/charter.md | 🔒 Security |
 | Scribe | Session Logger | .squad/agents/scribe/charter.md | 📋 Scribe |
 | Ralph | Work Monitor | .squad/agents/ralph/charter.md | 🔄 Monitor |
-| Rai | RAI Reviewer | .squad/agents/Rai/charter.md | 🛡️ RAI |
+| Rai | RAI Reviewer | .squad/agents/rai/charter.md | 🛡️ RAI |
 | Fact Checker | Fact Checker | .squad/agents/fact-checker/charter.md | 🔍 Verifier |
 | Carlos Sardo | Dev Lead | — | 👤 Human |
 

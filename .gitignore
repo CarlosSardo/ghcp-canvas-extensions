@@ -12,3 +12,4 @@ node_modules/
 .squad/.cache/
 # Squad: SubSquad activation file (local to this machine)
 .squad-workstream
+.squad/backend/

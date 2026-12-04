@@ -41,6 +41,15 @@ extensions/<name>/
 
 Add one row to the **Catalog** table in the root [README.md](README.md): the name, a one-line description, and a link to the folder.
 
+## Work with Squad
+
+The optional [Squad v2](https://github.github.io/squad/) contributor tools require
+Node.js 22.5+ and `@bradygaster/squad-cli@2.0.0`. See the root README's
+[team setup and upgrade commands](README.md#work-with-the-squad-team).
+Use `upgrade` for this existing team, not `init`, and preserve its roster,
+charters, decisions and memories. Run `doctor` and `health --json` after changes
+to Squad configuration; keep casting registry/history transaction files together.
+
 ## Pull request checklist
 
 - [ ] `extensions/<name>/` contains `extension.mjs`, `copilot-extension.json` and `README.md`.
