@@ -18,7 +18,12 @@ test('refresh updates read-only v2 context without replacing live agent state or
   assert.equal(store.getSnapshot().team.provenance.revision, 1);
   assert.equal(store.getSnapshot().agents[0].status, 'idle', 'active membership does not imply runtime work');
   files.team = { ...team, provenance: { ...team.provenance, revision: 2 } };
+  store.ingestSessionEvent({ id: 'started', agentId: 'live-lead', type: 'subagent.started', timestamp: new Date().toISOString(),
+    data: { agentName: 'Lead', toolCallId: 'task-lead', agentDescription: 'Working on v2' } });
+  files.roster = [];
   await store.refresh();
   assert.equal(store.getSnapshot().team.provenance.revision, 2);
   assert.equal(store.getSnapshot().usage.session.totalTokens, 15);
+  assert.equal(store.getSnapshot().agents.find(({ id }) => id === 'lead').status, 'working', 'observed runtime work survives a backend roster change');
+  assert.equal(store.getSnapshot().agents.find(({ id }) => id === 'lead').roster, false);
 });

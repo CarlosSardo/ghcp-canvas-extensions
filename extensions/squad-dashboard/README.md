@@ -4,7 +4,9 @@ A live Copilot canvas for [Squad v2](https://github.github.io/squad/) projects, 
 
 ![Squad Dashboard in demo mode](../../docs/screenshots/squad-dashboard.png)
 
-![Squad v2 Team view in demo mode](../../docs/screenshots/squad-dashboard-team.png)
+![Native Squad v2 health from this repository](../../docs/screenshots/squad-dashboard-team.png)
+
+The roster screenshot uses labeled demo data. The Team screenshot uses this repository's actual native health, with its workspace path redacted; the isolated preview has no session MCP connection.
 
 ## Features
 
@@ -12,7 +14,7 @@ A live Copilot canvas for [Squad v2](https://github.github.io/squad/) projects, 
 - **Compact cards** showing the current task, tool, model, token and AIU totals, operation counters (tool calls, completed, failed) and elapsed time.
 - **Usage insights** for tokens and AIU per agent, per prompt and per session, plus by-model rollups. USD is shown only when you configure a rate.
 - **Activity feed** of recent session events and `.squad/` file changes (decisions, logs, orchestration).
-- **Squad v2 Team view** showing versioned agent provenance and workstreams (label filters, folder scopes and workflow). Built-in support agents remain visible when the v2 roster lists them separately.
+- **Native Squad v2 Team view:** CLI/SDK versions, health checks, resolved team, backend and bridge availability from official versioned interfaces, plus agent provenance, casting-history counts and workstreams (label filters, folder scopes and workflow). Built-in support agents remain visible in Markdown fallback teams.
 - **Fast navigation:** searchable roster, status filtering and keyboard-accessible insight tabs. Only the visible insight view is rendered during updates.
 - **Dark/light toggle**, saved in `localStorage` and otherwise following the host theme.
 - **Demo mode:** append `?demo=1` to the canvas URL to load `ui/demo-snapshot.json` with simulated updates instead of live session events. This also works when `ui/` is served by any static file server.
@@ -29,11 +31,15 @@ Ask Copilot to *"open the Squad Dashboard canvas"* (canvas ID `squad-dashboard`)
 { "projectPath": "/path/to/project" }
 ```
 
-The project is found by walking up from `input.projectPath`, then the session's working directory, then the process working directory, until a folder with `.squad/team.md` or the v2 `.squad/casting-registry.json` is found. If there is none, the canvas opens in an empty "no Squad" state.
+The canvas opens immediately while native context loads in the background. An installed `squad` CLI supplies `squad health --json` (`squad-health/v1`): its resolved team directory, runtime versions, health checks and backend are reported rather than inferred. The extension never invokes a package manager or installs Squad.
 
-The Team view reads the official [v2 provenance format](https://github.com/github/squad/blob/v2.0.0/packages/squad-sdk/src/casting/agent-provenance.ts) and [workstream configuration](https://github.com/github/squad/blob/v2.0.0/packages/squad-sdk/src/streams/types.ts). It prefers `.squad/workstreams.json` and accepts the documentation's `.squad/streams.json` spelling only when the canonical file is missing. Registry membership (`active`, `inactive`, `retired`) is not a live runtime status. JSON context reads are bounded and never execute `squad.config.ts`.
+When `squad_state` is already connected and resolves to that same team, the extension uses the installed SDK's permission-checked MCP calls to read the roster, provenance registry/history and workstreams through Squad's configured backend. It does not start, configure or authenticate MCP servers. Remote/orphan/two-layer state therefore uses the bridge instead of stale working-tree files; an unavailable bridge or denied read is visible, never silently bypassed.
 
-Legacy Markdown teams still work. Missing provenance/workstreams means unavailable context, not an unhealthy team. The dashboard reads working-tree state only, not the orphan/two-layer `squad-state` branch or remote state backends, and does not invoke `squad health` or guess the installed Squad version. Squad v2 does not routinely write historical Markdown logs; session events, not missing log files, drive live status.
+For local teams without a connected bridge, the native resolved directory is used. If native health is unavailable, legacy discovery walks up from `input.projectPath`, the session working directory and process working directory for `.squad/team.md` or `.squad/casting-registry.json`. Markdown teams remain a labeled fallback; a project with no supported team opens in the empty "no Squad" state.
+
+The Team view reads the official [v2 provenance format](https://github.com/github/squad/blob/v2.0.0/packages/squad-sdk/src/casting/agent-provenance.ts) and [workstream configuration](https://github.com/github/squad/blob/v2.0.0/packages/squad-sdk/src/streams/types.ts). A nonempty registry supplies current membership; Markdown is the fallback for an empty/missing registry and supplies human/coding-agent metadata. Registry membership (`active`, `inactive`, `retired`) never makes an agent look busy. Casting history shows availability and record counts, not a claim that registry/history revisions agree. `.squad/workstreams.json` takes precedence; the documented `.squad/streams.json` spelling is used only when the canonical file is missing. JSON reads are bounded; the extension never executes `squad.config.ts` itself.
+
+Missing provenance/workstreams means unavailable context, not an unhealthy team. Squad v2 does not routinely write historical Markdown logs; session events drive live status, and historical file activity is labeled **legacy file**.
 
 ## Configuration
 
@@ -60,14 +66,16 @@ Usage data is best-effort. `assistant.usage` events are live-only, so history th
 - `extension.json` advertises the canvas without starting a process; activation happens on first open. Its declarations are shared with the runtime to prevent drift.
 - `extension.mjs` is the thin ESM entry. It passes `joinSession`, `createCanvas` and `CanvasError` from the installed `@microsoft/copilot-sdk/extension` to the core.
 - `lib/extension-core.mjs` declares the canvas and its actions, wires live session events and non-blocking history backfill, and caches usage metrics.
+- `lib/squad-health.mjs` reads the installed CLI with a 3 s timeout, 256 KiB output limit, single-flight requests and a 30 s cache.
+- `lib/squad-state.mjs` passively discovers the connected bridge, validates its versioned health/team scope, and allows only the five read-only state keys needed by this view.
 - `lib/server.mjs` is the loopback HTTP server: static UI, REST API, SSE, Host/Origin checks, ETags, and gzip/brotli compression.
 - `lib/store.mjs` is the pure reducer and state model for agents, activity, prompts and usage.
 - `lib/squad-files.mjs` parses `.squad/` (roster, decisions, logs) and watches it for changes.
 - `ui/` holds the browser UI (`index.html`, `app.js`, `styles.css`) and `demo-snapshot.json`.
 
-The canvas returns its URL as soon as the server is listening, while history backfill continues in the background (`snapshot.meta.backfill`). The UI stays idle-cheap: rendering and demo ticks pause while the page is hidden, one elapsed-time timer is shared, and DOM writes are batched.
+The canvas returns its URL as soon as the server is listening, while native context and history backfill continue in the background (`snapshot.meta.backfill`). The UI stays idle-cheap: rendering and demo ticks pause while the page is hidden, one elapsed-time timer is shared, and DOM writes are batched.
 
-The file watcher pauses when no browser is connected. Reconnecting rereads the team so changes made while idle are not lost. Roster and installation changes also refresh automatically while connected.
+Native state is polled every 30 s only while a browser is connected; **Refresh** forces a new health read and state refresh. Local file watching pauses without viewers and is disabled for remote backends. Reconnecting rereads the team so idle changes are not lost. Live session deltas retain their existing 250 ms SSE batching.
 
 ## Tests
 

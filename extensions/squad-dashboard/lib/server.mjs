@@ -449,7 +449,7 @@ function markClientNeedsSnapshot(client) {
   waitForClientDrain(client);
 }
 
-export async function createDashboardServer({ store, uiDir, log = defaultLog, onActive, onIdle, getUsage } = {}) {
+export async function createDashboardServer({ store, uiDir, log = defaultLog, onActive, onIdle, getUsage, refresh } = {}) {
   if (!store || typeof store.getSnapshot !== "function") {
     throw new TypeError("createDashboardServer requires a store with getSnapshot()");
   }
@@ -685,7 +685,7 @@ export async function createDashboardServer({ store, uiDir, log = defaultLog, on
       }
 
       if (req.method === "POST" && pathname === "/api/refresh") {
-        const snapshot = await store.refresh();
+        const snapshot = await (typeof refresh === "function" ? refresh() : store.refresh());
         writeJson(res, 200, snapshot);
         return;
       }

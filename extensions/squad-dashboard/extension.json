@@ -5,7 +5,7 @@
     {
       "id": "squad-dashboard",
       "displayName": "Squad Dashboard",
-      "description": "Live dashboard for Squad agents, activity, usage, files, and notes.",
+      "description": "Inspect Squad v2 runtime health, team state, live agent activity and usage.",
       "inputSchema": {
         "type": "object",
         "properties": { "projectPath": { "type": "string" } },
@@ -19,7 +19,7 @@
         },
         {
           "name": "refresh",
-          "description": "Refresh Squad files and return the latest dashboard snapshot.",
+          "description": "Refresh native Squad health and team state, then return the latest snapshot.",
           "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {

@@ -7,6 +7,8 @@ import { createDashboardServer } from "./server.mjs";
 import { readSquadFiles, resolveProjectRoot, watchSquadFiles } from "./squad-files.mjs";
 import { createDashboardStore } from "./store.mjs";
 import manifest from "../extension.json" with { type: "json" };
+import { createSquadHealthReader } from "./squad-health.mjs";
+import { createSquadStateReader } from "./squad-state.mjs";
 
 const DEFAULT_EXTENSION_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const LOG_LIMIT_BYTES = 512 * 1024;
@@ -290,6 +292,7 @@ export async function createSquadDashboardExtension({
   extensionRoot = DEFAULT_EXTENSION_ROOT,
   env = process.env,
   cwd = () => process.cwd(),
+  readHealth = createSquadHealthReader(),
   logFile = path.join(os.homedir(), ".copilot", "extensions", "squad-dashboard", "artifacts", "extension.log"),
 } = {}) {
   if (typeof CanvasError !== "function" || typeof createCanvas !== "function" || typeof joinSession !== "function") {
@@ -302,6 +305,7 @@ export async function createSquadDashboardExtension({
   const log = createFileLogger(logFile);
   let session;
   let unsubscribeSession;
+  let readBridge;
 
   function canvasError(code, error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -545,39 +549,14 @@ export async function createSquadDashboardExtension({
       return;
     }
 
-    if (entry.projectRoot) {
-      try {
-        const files = await readSquadFiles(entry.projectRoot);
-        entry.store.initializeFromFiles(files);
-      } catch (error) {
-        log(`readSquadFiles failed for ${entry.projectRoot}: ${error?.stack ?? error}`);
-      }
-
-      if (!entry.watcher) {
-        try {
-          entry.watcher = watchSquadFiles(
-            entry.projectRoot,
-            (fileEvent) => {
-              try {
-                entry.store.ingestFileEvent(fileEvent);
-                if (["team", "installation", "provenance", "routing", "ceremony"].includes(fileEvent.kind)) {
-                  void refreshFiles(entry);
-                }
-              } catch (error) {
-                log(`ingestFileEvent failed: ${error?.stack ?? error}`);
-              }
-            },
-            {},
-          );
-          safeWatcherCall(entry.watcher, "pause", log);
-        } catch (error) {
-          log(`watchSquadFiles failed for ${entry.projectRoot}: ${error?.stack ?? error}`);
-        }
-      }
-    }
+    entry.store.initializeFromFiles({
+      projectRoot: entry.projectRoot ?? entry.requestedRoot, noSquad: false, roster: [],
+      team: { runtime: { health: { state: "pending" }, bridge: { state: "pending" } } },
+    });
 
     entry.initialized = true;
     startBackfillStoreEntry(entry);
+    void refreshNative(entry);
   }
 
   async function resolveProjectRootForOpen(ctx) {
@@ -608,12 +587,13 @@ export async function createSquadDashboardExtension({
     if (!entry) {
       const store = createDashboardStore({
         projectRoot,
-        readFiles: projectRoot ? () => readSquadFiles(projectRoot) : undefined,
+        readFiles: () => readFilesForEntry(entry),
       });
 
       entry = {
         key,
         projectRoot,
+        requestedRoot: path.resolve(projectPath ?? sessionWorkingDirectory ?? projectRoot ?? cwd()),
         store,
         watcher: undefined,
         initialized: false,
@@ -653,17 +633,103 @@ export async function createSquadDashboardExtension({
       uiDir,
       log,
       onActive: () => {
+        entry.active = true;
         safeWatcherCall(entry.watcher, "resume", log);
-        void refreshFiles(entry);
         startUsagePolling(entry);
+        void refreshNative(entry).then(() => entry.active && !entry.closed ? refreshFiles(entry) : undefined);
+        startNativePolling(entry);
       },
       onIdle: () => {
+        entry.active = false;
         safeWatcherCall(entry.watcher, "pause", log);
         stopUsagePolling(entry);
+        stopNativePolling(entry);
       },
       getUsage: () => refreshUsageCache(entry),
+      refresh: () => refreshNative(entry, { force: true }).then(() => entry.store.getSnapshot()),
     });
     return entry.server;
+  }
+
+  async function readFilesForEntry(entry) {
+    const health = entry.health ?? { state: "pending" };
+    const bridge = entry.bridge ?? { state: "pending" };
+    const resolvedSquadDir = health.state === "ready" ? health.metadata?.resolvedSquadDir : bridge.metadata?.resolvedSquadDir;
+    const nativeSquadDir = path.isAbsolute(resolvedSquadDir ?? "") ? resolvedSquadDir : undefined;
+    const runtime = {
+      health,
+      bridge: { state: bridge.state, ...(bridge.error ? { error: bridge.error } : {}), ...(bridge.metadata ? { metadata: bridge.metadata } : {}) },
+    };
+    const backend = health.metadata?.stateBackend;
+    if (bridge.state === "error" || (health.state === "ready" && backend && backend !== "local" && bridge.state !== "ready")) {
+      return {
+        projectRoot: entry.projectRoot ?? entry.requestedRoot, noSquad: false, roster: [], activity: [], files: {},
+        errors: [bridge.error ?? `State backend ${backend} requires a connected squad_state bridge.`],
+        team: { runtime, provenance: null, workstreams: [], defaultWorkflow: null },
+      };
+    }
+    const files = await readSquadFiles(entry.projectRoot ?? (nativeSquadDir ? entry.requestedRoot : null), {
+      squadRoot: nativeSquadDir,
+      ...(bridge.state === "ready" ? { readState: bridge.read } : {}),
+    });
+    files.team = { ...(files.team ?? { provenance: null, workstreams: [], defaultWorkflow: null }), runtime };
+    return files;
+  }
+
+  function refreshNative(entry, { force = false } = {}) {
+    if (entry.nativePromise) return entry.nativePromise;
+    entry.nativePromise = (async () => {
+      entry.health = await readHealth(entry.requestedRoot, { force });
+      if (entry.closed) return;
+      const expectedDir = entry.health.state === "ready" && path.isAbsolute(entry.health.metadata?.resolvedSquadDir ?? "")
+        ? entry.health.metadata.resolvedSquadDir : path.join(entry.projectRoot ?? entry.requestedRoot, ".squad");
+      entry.bridge = await readBridge(expectedDir);
+      if (!entry.closed) {
+        updateWatcher(entry);
+        await refreshFiles(entry);
+      }
+    })().catch((error) => {
+      log(`Native Squad context refresh failed: ${error?.stack ?? error}`);
+      entry.health = { state: "error", error: error.message };
+      entry.bridge = { state: "error", error: "Native Squad context could not be refreshed." };
+      return entry.closed ? undefined : refreshFiles(entry);
+    }).finally(() => {
+      entry.nativePromise = undefined;
+    });
+    return entry.nativePromise;
+  }
+
+  function startNativePolling(entry) {
+    if (!entry.nativePollTimer) {
+      entry.nativePollTimer = setInterval(() => { void refreshNative(entry); }, 30_000);
+      entry.nativePollTimer.unref?.();
+    }
+  }
+
+  function stopNativePolling(entry) {
+    clearInterval(entry.nativePollTimer);
+    entry.nativePollTimer = undefined;
+  }
+
+  function updateWatcher(entry) {
+    const backend = entry.bridge?.metadata?.stateBackend ?? entry.health?.metadata?.stateBackend;
+    const canWatch = entry.bridge?.state !== "error" && (!backend || backend === "local");
+    const squadRoot = canWatch
+      ? entry.health?.metadata?.resolvedSquadDir ?? entry.bridge?.metadata?.resolvedSquadDir
+        ?? (entry.projectRoot ? path.join(entry.projectRoot, ".squad") : undefined)
+      : undefined;
+    if (squadRoot === entry.watchedSquadRoot) return;
+    safeWatcherCall(entry.watcher, "close", log);
+    entry.watcher = undefined;
+    entry.watchedSquadRoot = squadRoot;
+    if (!squadRoot || !path.isAbsolute(squadRoot)) return;
+    entry.watcher = watchSquadFiles(path.dirname(squadRoot), (fileEvent) => {
+      entry.store.ingestFileEvent(fileEvent);
+      if (["team", "installation", "provenance", "routing", "ceremony"].includes(fileEvent.kind)) {
+        void refreshFiles(entry);
+      }
+    }, { squadRoot });
+    if (!entry.active) safeWatcherCall(entry.watcher, "pause", log);
   }
 
   function refreshFiles(entry) {
@@ -683,6 +749,10 @@ export async function createSquadDashboardExtension({
   }
 
   function getInstanceStore(ctx) {
+    return getInstanceEntry(ctx).store;
+  }
+
+  function getInstanceEntry(ctx) {
     const instance = instances.get(ctx.instanceId);
     if (!instance) {
       throw new CanvasError("instance_not_open", "Open the Squad Dashboard canvas before invoking this action.");
@@ -693,7 +763,7 @@ export async function createSquadDashboardExtension({
       throw new CanvasError("instance_not_open", "The Squad Dashboard store is no longer available.");
     }
 
-    return storeEntry.store;
+    return storeEntry;
   }
 
   async function openDashboard(ctx) {
@@ -749,7 +819,9 @@ export async function createSquadDashboardExtension({
 
     storeEntry.refCount = Math.max(0, storeEntry.refCount - 1);
     if (storeEntry.refCount === 0) {
+      storeEntry.active = false;
       stopUsagePolling(storeEntry);
+      stopNativePolling(storeEntry);
       if (storeEntry.server) {
         try {
           await storeEntry.server.close();
@@ -787,9 +859,13 @@ export async function createSquadDashboardExtension({
       },
       {
         name: "refresh",
-        description: "Refresh Squad files and return the latest dashboard snapshot.",
+        description: "Refresh native Squad health and team state, then return the latest snapshot.",
         inputSchema: emptyInputSchema,
-        handler: createActionHandler("refresh", async (ctx) => getInstanceStore(ctx).refresh()),
+        handler: createActionHandler("refresh", async (ctx) => {
+          const entry = getInstanceEntry(ctx);
+          await refreshNative(entry, { force: true });
+          return entry.store.getSnapshot();
+        }),
       },
       {
         name: "get_usage",
@@ -824,11 +900,14 @@ export async function createSquadDashboardExtension({
   session = await joinSession({
     canvases: [dashboardCanvas],
   });
+  readBridge = createSquadStateReader(session);
 
   async function closeAll() {
     removeSessionSubscription();
     for (const entry of stores.values()) {
+      entry.closed = true;
       stopUsagePolling(entry);
+      stopNativePolling(entry);
       if (entry.server) {
         try {
           await entry.server.close();

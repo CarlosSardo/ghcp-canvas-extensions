@@ -50,6 +50,7 @@ const elements = {
   usageHint: byId("usage-hint-pill"),
   backfillPill: byId("backfill-pill"),
   sessionExtra: byId("session-extra-pill"),
+  runtimePill: byId("runtime-pill"),
   generatedAt: byId("generated-at"),
   emptyState: byId("empty-state"),
   emptyTitle: byId("empty-title"),
@@ -549,6 +550,13 @@ function renderFileDiagnostics() {
 
 function renderHeader() {
   const snapshot = state.snapshot;
+  const health = snapshot.team?.runtime?.health;
+  elements.runtimePill.hidden = isDemo || !health;
+  elements.runtimePill.classList.toggle("pill--hint", health?.state !== "ready" || health?.status !== "pass");
+  setText(elements.runtimePill, health?.state === "ready"
+    ? `Squad ${health.metadata?.cliVersion || "v2"} · ${health.metadata?.stateBackend || "backend unknown"} · ${health.status}`
+    : health?.state === "pending" ? "Loading Squad v2 context…" : "Native health unavailable");
+  elements.runtimePill.title = health?.error || "Reported by squad health --json, not inferred from activity.";
   const projectName = snapshot.projectRoot ? snapshot.projectRoot.split("/").filter(Boolean).at(-1) : "No project";
   setText(elements.title, snapshot.noSquad ? "No squad found" : projectName || "Squad");
   setText(
@@ -1125,7 +1133,7 @@ function renderActivity() {
     node.root.dataset.level = item.level;
     setText(node.time, relativeTime(item.timestamp));
     node.time.dateTime = item.timestamp;
-    setText(node.source, item.source);
+    setText(node.source, item.source === "file" ? "legacy file" : item.source);
     setText(node.text, item.text);
     if (item.agentId) {
       node.agent.hidden = false;
@@ -1175,6 +1183,36 @@ function renderTeam() {
   const note = make("p", "filter-summary");
   setText(note, "Runtime activity comes from this session. Missing historical Markdown logs do not mean the team is inactive or stale. Project membership is not live runtime status.");
   elements.team.append(note);
+  const health = team?.runtime?.health;
+  const bridge = team?.runtime?.bridge;
+  if (health || bridge) {
+    const heading = make("h3");
+    setText(heading, "Native runtime");
+    const summary = make("p", health?.state === "ready" ? "" : "partial-hint");
+    setText(summary, health?.state === "ready"
+      ? `CLI: ${health.metadata?.cliVersion || "not reported"} · SDK: ${health.metadata?.sdkVersion || "not reported"} · Health: ${health.status} · Backend: ${health.metadata?.stateBackend || "not reported"}`
+      : `Native health: ${health?.state || "unavailable"}. ${health?.error || "Waiting for squad health --json."}`);
+    const resolved = make("p", "filter-summary");
+    setText(resolved, `Resolved team: ${health?.metadata?.resolvedTeamRoot || health?.metadata?.resolvedTeamDir || bridge?.metadata?.resolvedTeamRoot || "not reported"}`);
+    const source = make("p", "filter-summary");
+    setText(source, `State bridge: ${bridge?.state || "unavailable"}${bridge?.metadata ? ` · ${bridge.metadata.bridgeVersion || "version not reported"} · ${bridge.metadata.stateBackend || "backend not reported"}` : ""}${bridge?.error ? ` · ${bridge.error}` : ""}. Roster source: ${team.rosterSource || "not available"}.`);
+    elements.team.append(heading, summary, resolved, source);
+    if (health?.state === "ready" && Array.isArray(health.checks)) {
+      const checks = make("ul", "team-list");
+      for (const check of health.checks) {
+        const row = make("li");
+        setText(row, `${check.id}: ${check.status} · ${check.message}`);
+        checks.append(row);
+      }
+      elements.team.append(checks);
+    }
+  }
+  if (team?.castingHistory) {
+    const history = make("p", "filter-summary");
+    setText(history, `Casting history: ${team.castingHistory.state}${team.castingHistory.state === "available"
+      ? ` · ${team.castingHistory.universeEntries} universe entries · ${team.castingHistory.assignmentSnapshots} assignment snapshots` : ""}`);
+    elements.team.append(history);
+  }
   if (team?.provenance?.pairState) {
     const pair = make("p");
     setText(pair, `Provenance pair: ${team.provenance.pairState}`);
@@ -1187,7 +1225,9 @@ function renderTeam() {
   }
   if (!members.length && !workstreams.length && !team?.defaultWorkflow) {
     const empty = make("p", "partial-hint");
-    setText(empty, "No supported Squad v2 team context is available. Membership and workstreams are shown only when provided by the project files.");
+    setText(empty, health?.state === "ready"
+      ? "No provenance agents or workstreams are configured. Runtime health above comes directly from Squad v2."
+      : "No supported Squad v2 team context is available. Membership and workstreams are shown only when provided by the project files.");
     elements.team.append(empty);
     return;
   }

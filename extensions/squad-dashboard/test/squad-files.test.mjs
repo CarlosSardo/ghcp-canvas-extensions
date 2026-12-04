@@ -149,7 +149,8 @@ test('v2 provenance and workstreams expose membership separately from live statu
   assert.equal(snapshot.team.workstreams[0].workflow, 'direct');
   assert.deepEqual(snapshot.team.workstreams[0].folderScope, ['extensions/squad-dashboard']);
   assert.ok(snapshot.errors.some((error) => error.includes('invalid agent record')));
-  assert.equal(snapshot.roster.some(({ id }) => id === 'former'), false, 'provenance does not invent a runtime roster member');
+  assert.equal(snapshot.roster.some(({ id }) => id === 'former'), false, 'retired provenance must not become current roster');
+  assert.equal(snapshot.roster.find(({ id }) => id === 'lead').role, 'Architect', 'versioned registry takes precedence over Markdown');
 });
 
 test('v2 context rejects unknown schemas, oversized/symlink files and falls back only for absent workstreams', async (t) => {

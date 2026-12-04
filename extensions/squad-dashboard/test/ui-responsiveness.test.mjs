@@ -138,6 +138,13 @@ test('Team tab shows only supplied project membership and workstream context, wi
     ] },
     workstreams: [{ name: 'Canvas', labelFilter: 'area:ui', folderScope: ['ui/', 'test/'], workflow: 'review', description: 'UI work' }],
     defaultWorkflow: 'standard',
+    rosterSource: 'provenance-registry',
+    castingHistory: { state: 'available', universeEntries: 2, assignmentSnapshots: 3 },
+    runtime: {
+      health: { state: 'ready', status: 'pass', metadata: { cliVersion: '2.0.0', sdkVersion: '2.0.0', stateBackend: 'local', resolvedTeamRoot: `/resolved/${hostile}` },
+        checks: [{ id: 'team', status: 'pass', message: `Roster valid ${hostile}` }] },
+      bridge: { state: 'ready', metadata: { bridgeVersion: '2.0.0', stateBackend: 'local' } },
+    },
     extraFutureField: { keep: true },
   };
   const page = await openDashboard(t, { ...fixture, team, meta: { ...fixture.meta, errors: [`casting-registry.json: unsupported schema ${hostile}`] } });
@@ -153,10 +160,12 @@ test('Team tab shows only supplied project membership and workstream context, wi
   await page.keyboard.press('End');
   await page.waitForSelector('#panel-team:not([hidden])');
   const text = await page.locator('#team-context').innerText();
-  for (const literal of [hostile, 'Frontend', 'Original', 'Membership: retired', 'Default workflow: standard', 'Label filter: area:ui', 'Folder scope: ui/, test/', 'Workflow: review', 'Provenance pair: mismatch', 'Revision mismatch', 'Runtime activity comes from this session', 'Missing historical Markdown logs do not mean the team is inactive or stale']) {
+  for (const literal of [hostile, 'Frontend', 'Original', 'Membership: retired', 'Default workflow: standard', 'Label filter: area:ui', 'Folder scope: ui/, test/', 'Workflow: review', 'Provenance pair: mismatch', 'Revision mismatch', 'Runtime activity comes from this session', 'Missing historical Markdown logs do not mean the team is inactive or stale',
+    'CLI: 2.0.0', 'SDK: 2.0.0', 'Health: pass', 'Backend: local', 'Resolved team: /resolved/', 'team: pass', 'State bridge: ready', 'Roster source: provenance-registry', '2 universe entries', '3 assignment snapshots']) {
     assert.ok(text.includes(literal), `expected supplied context: ${literal}`);
   }
   assert.equal(await page.locator('#team-context img').count(), 0);
+  assert.match(await page.locator('#runtime-pill').innerText(), /Squad 2.0.0 · local · pass/);
   assert.equal(await page.locator('#summary-counts').innerText(), counts, 'membership must never affect runtime counts');
   await page.keyboard.press('ArrowRight');
   await page.waitForSelector('#panel-agents:not([hidden])');
@@ -168,11 +177,17 @@ test('Team tab shows only supplied project membership and workstream context, wi
     assert.doesNotMatch(await page.locator('#team-context').innerText(), /Membership: retired|area:ui/);
   }
   assert.equal(await page.locator('#file-diagnostics').isVisible(), false, 'a successful snapshot clears resolved file diagnostics');
+  await send(page, { ...fixture, team: { runtime: { health: { state: 'unavailable', error: 'Installed CLI not found' }, bridge: { state: 'unavailable' } } } }, 'snapshot');
+  assert.match(await page.locator('#team-context').innerText(), /Native health: unavailable. Installed CLI not found/);
+  assert.doesNotMatch(await page.locator('#team-context').innerText(), /CLI: 2.0.0/);
   await send(page, { type: 'meta.updated', meta: { errors: ['workstreams: expected a workstreams array'] } });
   assert.equal(await page.locator('#file-diagnostics').isVisible(), true);
   assert.match(await page.locator('#file-errors').innerText(), /workstreams: expected a workstreams array/);
   await send(page, { type: 'meta.updated', meta: { errors: [] } });
   assert.equal(await page.locator('#file-diagnostics').isVisible(), false);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await send(page, { ...fixture, projectRoot: '/workspace/' + 'native-worktree-'.repeat(12), team }, 'snapshot');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'long native workspace names must not overflow mobile');
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${new URL(page.url()).origin}/?demo=1`);
   await page.waitForSelector('[data-agent-id="lead"]');

@@ -6,13 +6,13 @@ This repo is powered by [Squad v2](https://github.github.io/squad/): a team of A
 
 ## What's a Canvas extension?
 
-A Canvas extension is an `extension.mjs` file Copilot starts as a separate Node process. It serves a small UI on `127.0.0.1`, and Copilot shows that UI in a side panel. `@github/copilot-sdk` comes from the Copilot runtime, so there is no SDK dependency to install. Individual extensions may include development-only packages for tests or linting.
+A Canvas extension is an `extension.mjs` file Copilot starts as a separate Node process. It serves a small UI on `127.0.0.1`, and Copilot shows that UI in a side panel. The Copilot SDK comes from the runtime, so there is no SDK dependency to install. Individual extensions may include development-only packages for tests or linting.
 
 ## Catalog
 
 | Extension | Description | Folder |
 | --- | --- | --- |
-| **Squad Dashboard** | Fast, searchable live roster and token/AIU usage for [Squad v2](https://github.github.io/squad/), with agent provenance, workstreams, keyboard-accessible insight tabs and automatic file refresh. [Preview](docs/screenshots/squad-dashboard.png). | [`extensions/squad-dashboard`](extensions/squad-dashboard/) |
+| **Squad Dashboard** | Fast, searchable live roster and token/AIU usage for [Squad v2](https://github.github.io/squad/), with native runtime health, backend-aware `squad_state` reads, provenance/history, workstreams and keyboard-accessible insight tabs. [Preview](docs/screenshots/squad-dashboard.png) · [Native v2 health](docs/screenshots/squad-dashboard-team.png). | [`extensions/squad-dashboard`](extensions/squad-dashboard/) |
 | **Dagger Runs** | Local Dagger CI/CD runs with live progress (completed/running/pending spans, last telemetry), Started/Finished dates, nested waterfall timing, root-cause logs, cached work, external-terminal capture and durable history. | [`extensions/dagger-runs`](extensions/dagger-runs/) |
 
 ## Install
@@ -64,6 +64,7 @@ Then ask Copilot:
 - A Copilot host that renders canvases, like the GitHub Copilot app.
 - No runtime dependency installation.
 - Node.js only if you use `degit` or run the tests.
+- Optional for Squad Dashboard: an installed Squad v2 CLI for native health checks, and an already-connected `squad_state` MCP server for backend-aware state. Local Markdown teams work without either.
 
 ## Security
 

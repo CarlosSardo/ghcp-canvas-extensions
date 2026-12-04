@@ -154,6 +154,11 @@ select {
   min-width: 0;
 }
 
+.hero__identity {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .eyebrow {
   margin: 0 0 4px;
   color: var(--muted);

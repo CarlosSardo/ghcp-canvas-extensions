@@ -73,7 +73,7 @@ export async function resolveProjectRoot({ projectPath, cwd, sessionWorkingDirec
   return null;
 }
 
-export async function readSquadFiles(projectRoot, { maxItems = 50 } = {}) {
+export async function readSquadFiles(projectRoot, { maxItems = 50, squadRoot: resolvedSquadRoot, readState } = {}) {
   const snapshot = {
     projectRoot: projectRoot ?? null,
     noSquad: true,
@@ -89,21 +89,33 @@ export async function readSquadFiles(projectRoot, { maxItems = 50 } = {}) {
 
   if (!projectRoot) return snapshot;
 
-  const squadRoot = path.join(projectRoot, SQUAD_DIR);
-  const canonicalSquadRoot = await canonicalDirectory(squadRoot);
+  const squadRoot = resolvedSquadRoot ?? path.join(projectRoot, SQUAD_DIR);
+  const canonicalSquadRoot = readState ? null : await canonicalDirectory(squadRoot);
   const teamPath = path.join(squadRoot, 'team.md');
-  const teamMarkdown = await readTextIfExists(teamPath, snapshot.errors);
-  if (teamMarkdown == null && !await pathExists(path.join(squadRoot, 'casting-registry.json'))) return snapshot;
+  const [teamMarkdown, context] = await Promise.all([
+    readState ? readState('team.md').catch((error) => { snapshot.errors.push(`team.md: ${error.message}`); return null; })
+      : readTextIfExists(teamPath, snapshot.errors),
+    readTeamContext(squadRoot, canonicalSquadRoot, snapshot.errors, readState),
+  ]);
+  snapshot.team = context;
+  if (teamMarkdown == null && !context.provenance) return snapshot;
 
   const parsed = parseTeamMarkdown(teamMarkdown);
   snapshot.noSquad = false;
-  snapshot.roster = parsed.roster;
+  const registryAgents = context.provenance?.agents ?? [];
+  snapshot.team.rosterSource = registryAgents.length ? 'provenance-registry' : 'markdown-fallback';
+  snapshot.roster = registryAgents.length
+    ? [...registryAgents.filter((agent) => agent.status !== 'retired').map((agent) => {
+      const markdownMember = parsed.roster.find((member) => member.id === agent.id);
+      return { id: agent.id, name: agent.displayName, role: agent.role, kind: markdownMember?.kind ?? 'member' };
+    }), ...parsed.roster.filter((member) => ['human', 'coding'].includes(member.kind) && !registryAgents.some((agent) => agent.id === member.id))]
+    : parsed.roster;
   if (parsed.codingAgent) snapshot.codingAgent = parsed.codingAgent;
 
-  const dashboardConfig = await readDashboardConfig(path.join(squadRoot, 'dashboard.json'), snapshot.errors);
+  const dashboardConfig = readState ? {} : await readDashboardConfig(path.join(squadRoot, 'dashboard.json'), snapshot.errors);
   if (dashboardConfig.usdPerAiu != null) snapshot.pricingUsdPerAiu = dashboardConfig.usdPerAiu;
 
-  snapshot.team = await readTeamContext(squadRoot, canonicalSquadRoot, snapshot.errors);
+  if (readState) return snapshot;
 
   const [orchestrationFiles, logFiles, inboxFiles, historyFiles] = await Promise.all([
     listMarkdownFiles(path.join(squadRoot, 'orchestration-log'), snapshot.errors),
@@ -153,10 +165,16 @@ export async function readSquadFiles(projectRoot, { maxItems = 50 } = {}) {
   return snapshot;
 }
 
-async function readContextJson(squadRoot, filename, canonicalSquadRoot, errors) {
+async function readContextJson(squadRoot, filename, canonicalSquadRoot, errors, readState) {
   const filePath = path.join(squadRoot, filename);
   let handle;
   try {
+    if (readState) {
+      const text = await readState(filename);
+      if (text == null) return undefined;
+      if (typeof text !== 'string' || Buffer.byteLength(text) > MAX_CONTEXT_BYTES) throw new Error('exceeds 256 KiB text limit');
+      return JSON.parse(text);
+    }
     const stat = await fsp.lstat(filePath);
     if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('must be a regular file');
     const real = await fsp.realpath(filePath);
@@ -175,12 +193,25 @@ async function readContextJson(squadRoot, filename, canonicalSquadRoot, errors) 
   }
 }
 
-async function readTeamContext(squadRoot, canonicalSquadRoot, errors) {
-  const [registry, streamConfig] = await Promise.all([
-    readContextJson(squadRoot, 'casting-registry.json', canonicalSquadRoot, errors),
-    readContextJson(squadRoot, 'workstreams.json', canonicalSquadRoot, errors),
+async function readTeamContext(squadRoot, canonicalSquadRoot, errors, readState) {
+  const [registry, streamConfig, history] = await Promise.all([
+    readContextJson(squadRoot, 'casting-registry.json', canonicalSquadRoot, errors, readState),
+    readContextJson(squadRoot, 'workstreams.json', canonicalSquadRoot, errors, readState),
+    readContextJson(squadRoot, 'casting-history.json', canonicalSquadRoot, errors, readState),
   ]);
-  const team = { provenance: null, workstreams: [], defaultWorkflow: null };
+  const team = { provenance: null, workstreams: [], defaultWorkflow: null, castingHistory: { state: 'missing' } };
+  if (history !== undefined) {
+    if (isRecord(history) && Array.isArray(history.universe_usage_history) && isRecord(history.assignment_cast_snapshots)) {
+      team.castingHistory = {
+        state: 'available',
+        universeEntries: history.universe_usage_history.length,
+        assignmentSnapshots: Object.keys(history.assignment_cast_snapshots).length,
+      };
+    } else {
+      team.castingHistory = { state: 'invalid' };
+      errors.push('casting-history.json: unsupported history shape');
+    }
+  }
   if (registry) {
     if (registry.schema !== 'squad-agent-provenance/v1' || registry.schema_version !== 1
       || !Number.isInteger(registry.revision) || registry.revision < 1
@@ -212,13 +243,15 @@ async function readTeamContext(squadRoot, canonicalSquadRoot, errors) {
       team.provenance = {
         schema: registry.schema, revision: registry.revision, agents,
         completeness: agents.length === Object.keys(registry.agents).length ? 'complete' : 'partial',
-        pairState: 'Registry only; history pair not checked',
+        pairState: team.castingHistory.state === 'available'
+          ? 'Registry and history available; no revision comparison'
+          : 'Registry only; history unavailable',
       };
     }
   }
   // v2's SDK uses workstreams.json; the published scenario still uses streams.json.
   const streams = streamConfig === undefined
-    ? await readContextJson(squadRoot, 'streams.json', canonicalSquadRoot, errors)
+    ? await readContextJson(squadRoot, 'streams.json', canonicalSquadRoot, errors, readState)
     : streamConfig;
   if (streams) {
     if (!Array.isArray(streams.workstreams)) {
@@ -256,8 +289,8 @@ function validTimestamp(value) {
   return typeof value === 'string' && /^\d{4}-\d\d-\d\dT/.test(value) && Number.isFinite(Date.parse(value));
 }
 
-export function watchSquadFiles(projectRoot, onFileEvent, { signal } = {}) {
-  const squadRoot = projectRoot ? path.join(projectRoot, SQUAD_DIR) : null;
+export function watchSquadFiles(projectRoot, onFileEvent, { signal, squadRoot: resolvedSquadRoot } = {}) {
+  const squadRoot = resolvedSquadRoot ?? (projectRoot ? path.join(projectRoot, SQUAD_DIR) : null);
   const watchers = new Set();
   const watchedDirs = new Set();
   const pending = new Map();
